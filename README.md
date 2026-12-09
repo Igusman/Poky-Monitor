@@ -36,6 +36,19 @@ fi
 - אחרי `MAX_FAILURES` סיסמאות שגויות (ברירת מחדל 5), ה-IP נחסם ל-`BLOCK_MINUTES` דקות (ברירת מחדל 15). הניסיונות מופיעים בדשבורד וב-Log.
 - Security Headers (CSP, X-Frame-Options ועוד) מונעים הטמעה של הדשבורד באתר אחר וטעינת סקריפטים זרים.
 
+## HTTPS עם mkcert
+
+אם מוגדרים `TLS_CERT` ו-`TLS_KEY` ב-`.env`, הדשבורד עולה ב-HTTPS. בלעדיהם, ב-HTTP.
+
+1. בלפטופ (Windows): `winget install FiloSottile.mkcert`, ואז `mkcert -install` (רשות אישורים פרטית שהמחשב סומך עליה).
+2. תעודה לשם ולכתובת של השרת:
+   `mkcert -cert-file poky.pem -key-file poky-key.pem <tailscale-name> <tailscale-ip> localhost`
+3. מעתיקים את שני הקבצים לשרת, לתיקייה `certs/` (היא ב-`.gitignore`), ומגדירים ב-`.env`:
+   `TLS_CERT=certs/poky.pem` ו-`TLS_KEY=certs/poky-key.pem`.
+4. Restart לדשבורד, ונכנסים ב-`https://`.
+
+את קובץ `rootCA-key.pem` של mkcert (בלפטופ) לא משתפים ולא מעתיקים לשום מקום: מי שמחזיק אותו יכול לזייף תעודות שהמחשב יסמוך עליהן.
+
 ## פעולות על תהליכים
 
 בכרטיס התהליכים יש לכל Process של node או python כפתורי **Restart** ו**עצירה**, עם חלון אישור.

@@ -4,6 +4,7 @@
 // Settings come from .env (never committed). See .env.example.
 
 const http = require('node:http');
+const https = require('node:https');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -345,8 +346,24 @@ async function status() {
 
 const INDEX = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
 
-const server = http.createServer(async (req, res) => {
+// HTTPS when TLS_CERT and TLS_KEY point to certificate files (e.g. made with mkcert).
+// Without them the dashboard stays on plain HTTP.
+const TLS_CERT = process.env.TLS_CERT;
+const TLS_KEY = process.env.TLS_KEY;
+const useTls = Boolean(TLS_CERT && TLS_KEY);
+let tlsOptions = null;
+if (useTls) {
+  try {
+    tlsOptions = { cert: fs.readFileSync(TLS_CERT), key: fs.readFileSync(TLS_KEY) };
+  } catch (err) {
+    console.error(`Cannot read TLS_CERT/TLS_KEY: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+async function handler(req, res) {
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+  if (useTls) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
 
   const ip = clientIp(req);
   if (isBlocked(ip)) {
@@ -402,7 +419,9 @@ const server = http.createServer(async (req, res) => {
 
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('Not found');
-});
+}
+
+const server = useTls ? https.createServer(tlsOptions, handler) : http.createServer(handler);
 
 // When HOST is the Tailscale address, it may not exist yet right after boot.
 // In that case keep retrying instead of crashing.
@@ -411,7 +430,7 @@ function listen() {
 }
 
 server.on('listening', () => {
-  console.log(`${new Date().toISOString()} poky-monitor listening on ${HOST}:${PORT}`);
+  console.log(`${new Date().toISOString()} poky-monitor listening on ${useTls ? 'https' : 'http'}://${HOST}:${PORT}`);
 });
 
 server.on('error', (err) => {
