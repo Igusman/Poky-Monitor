@@ -10,6 +10,8 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile, spawn } = require('node:child_process');
+const net = require('node:net');
+const pm2 = require('./pm2');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -138,6 +140,8 @@ async function processes() {
       const space = line.indexOf(' ');
       const pid = Number(space === -1 ? line : line.slice(0, space));
       if (!pid || line.includes('<defunct>') || isZombie(pid)) continue;
+      // PM2's own CLI and daemon are tools, not services.
+      if (/[\/\s]pm2(\s|$)|God Daemon/.test(line)) continue;
       found.push({ name, pid, command: space === -1 ? name : line.slice(space + 1).slice(0, 200) });
     }
   }
@@ -233,6 +237,10 @@ async function findManaged(pid) {
   if (!proc) return { error: 'process not found or not allowed', code: 404 };
   if (proc.self) return { error: 'the dashboard cannot stop itself', code: 400 };
   if (proc.name === 'sshd') return { error: 'sshd is protected', code: 400 };
+  const pm2List = await pm2.list();
+  if ((pm2List || []).some((p) => p.pid === pid)) {
+    return { error: 'managed by PM2: use the services card', code: 400 };
+  }
   return { proc };
 }
 
@@ -326,8 +334,59 @@ function sameOriginAction(req) {
   return true;
 }
 
+// ---------- Port scan ----------
+// Android blocks netstat/ss for apps, so open ports are found by trying to connect.
+// Scans localhost and HOST (services bound to the Tailscale address only show there).
+const SCAN_MAX = Number(process.env.SCAN_MAX_PORT) || 10000;
+let portCache = { at: 0, ports: [] };
+
+function probe(host, port, timeout = 300) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port });
+    const done = (open) => {
+      socket.destroy();
+      resolve(open);
+    };
+    socket.setTimeout(timeout, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+async function isPortOpen(port) {
+  const hosts = [...new Set(['127.0.0.1', HOST === '0.0.0.0' ? '127.0.0.1' : HOST])];
+  for (const h of hosts) if (await probe(h, port)) return true;
+  return false;
+}
+
+async function scanPorts() {
+  if (Date.now() - portCache.at < 60000) return portCache.ports;
+  const hosts = [...new Set(['127.0.0.1', HOST === '0.0.0.0' ? '127.0.0.1' : HOST])];
+  const open = new Set();
+  const queue = [];
+  for (let port = 1; port <= SCAN_MAX; port++) queue.push(port);
+  const worker = async () => {
+    while (queue.length) {
+      const port = queue.shift();
+      for (const h of hosts) {
+        if (await probe(h, port)) {
+          open.add(port);
+          break;
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 200 }, worker));
+  portCache = { at: Date.now(), ports: [...open].sort((a, b) => a - b) };
+  return portCache.ports;
+}
+
 async function status() {
-  const [bat, svc, procs] = await Promise.all([battery(), services(), processes()]);
+  const [bat, svc, procs, pm2List, ports] = await Promise.all([
+    battery(), services(), processes(), pm2.list(), scanPorts(),
+  ]);
+  const pm2Pids = new Set((pm2List || []).map((p) => p.pid).filter(Boolean));
+  for (const p of procs) if (pm2Pids.has(p.pid) && !p.self) p.managedBy = 'pm2';
   return {
     time: new Date().toISOString(),
     uptime: os.uptime(),
@@ -338,6 +397,9 @@ async function status() {
     battery: bat,
     services: svc,
     processes: procs,
+    pm2: pm2List,
+    ports,
+    projectsDir: pm2.PROJECTS_DIR,
     sshLogins: sshLogins(),
     security: securityStatus(),
     node: process.version,
@@ -359,6 +421,22 @@ if (useTls) {
     console.error(`Cannot read TLS_CERT/TLS_KEY: ${err.message}`);
     process.exit(1);
   }
+}
+
+// Read a small request body (max 10 KB).
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > 10240) {
+        reject(new Error('body too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
 }
 
 async function handler(req, res) {
@@ -395,12 +473,36 @@ async function handler(req, res) {
     return;
   }
 
+  const json = (code, body) => {
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+
+  // PM2: POST /api/pm2/<name>/<start|stop|restart|delete>
+  const pm2Action = pathname.match(/^\/api\/pm2\/([a-z0-9-]{1,32})\/(start|stop|restart|delete)$/);
+  if (pm2Action) {
+    if (!sameOriginAction(req)) return json(403, { error: 'forbidden' });
+    const result = await pm2.action(pm2Action[1], pm2Action[2]);
+    portCache.at = 0; // rescan ports on next status
+    return json(result.status, result.body);
+  }
+
+  // PM2: POST /api/pm2 with JSON { name, type, folder, script, port }
+  if (pathname === '/api/pm2') {
+    if (!sameOriginAction(req)) return json(403, { error: 'forbidden' });
+    let input;
+    try {
+      input = JSON.parse(await readBody(req));
+    } catch {
+      return json(400, { error: 'invalid JSON' });
+    }
+    const result = await pm2.create(input, isPortOpen);
+    portCache.at = 0;
+    return json(result.status, result.body);
+  }
+
   const action = pathname.match(/^\/api\/processes\/(\d+)\/(stop|restart)$/);
   if (action) {
-    const json = (code, body) => {
-      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(body));
-    };
     if (!sameOriginAction(req)) return json(403, { error: 'forbidden' });
     try {
       const result = await processAction(action[2], Number(action[1]));
