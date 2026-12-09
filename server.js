@@ -12,6 +12,7 @@ const crypto = require('node:crypto');
 const { execFile, spawn } = require('node:child_process');
 const net = require('node:net');
 const pm2 = require('./pm2');
+const files = require('./files');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -411,7 +412,7 @@ async function status() {
   const [bat, svc, procs, pm2List, ports] = await Promise.all([
     battery(), services(), processes(), pm2.list(), Promise.resolve(scanPorts()),
   ]);
-  const pm2Pids = new Set((pm2List || []).map((p) => p.pid).filter(Boolean));
+  for (const svc of pm2List || []) svc.folder = svc.self ? null : files.serviceFolder(svc.cwd);
   for (const p of procs) {
     const managed = (pm2List || []).find((m) => m.pid === p.pid);
     if (managed && !p.self) {
@@ -457,13 +458,14 @@ if (useTls) {
   }
 }
 
-// Read a small request body (max 10 KB).
-function readBody(req) {
+// Read a request body up to `limit` bytes.
+function readBody(req, limit = 10240) {
   return new Promise((resolve, reject) => {
     let data = '';
+    req.setEncoding('utf8');
     req.on('data', (chunk) => {
       data += chunk;
-      if (data.length > 10240) {
+      if (Buffer.byteLength(data) > limit) {
         reject(new Error('body too large'));
         req.destroy();
       }
@@ -511,6 +513,26 @@ async function handler(req, res) {
     res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(body));
   };
+
+  // File editor. Reads are GET (a foreign site cannot read the response); writes are
+  // POST with the same CSRF checks as every other action.
+  if (pathname === '/api/fs/list' || pathname === '/api/fs/read') {
+    const rel = new URL(req.url, 'http://localhost').searchParams.get('path') || '';
+    try {
+      return json(200, pathname === '/api/fs/list' ? files.list(rel) : files.read(rel));
+    } catch (err) {
+      return json(400, { error: err.code === 'ENOENT' ? 'not found' : err.message });
+    }
+  }
+  if (pathname === '/api/fs/write') {
+    if (!sameOriginAction(req)) return json(403, { error: 'forbidden' });
+    try {
+      const input = JSON.parse(await readBody(req, files.MAX_BYTES * 2));
+      return json(200, files.write(String(input.path || ''), input.content));
+    } catch (err) {
+      return json(400, { error: err.code === 'ENOENT' ? 'folder not found' : err.message });
+    }
+  }
 
   // PM2: POST /api/pm2/<name>/<start|stop|restart|delete>
   const pm2Action = pathname.match(/^\/api\/pm2\/([a-z0-9-]{1,32})\/(start|stop|restart|delete)$/);
