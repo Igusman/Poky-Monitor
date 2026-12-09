@@ -130,6 +130,14 @@ function sshLogins(limit = 8) {
   }
 }
 
+// Android hides which process owns which port, so for processes started by hand the
+// port can only be guessed from the command line (e.g. "http.server 8000", "--port 5000").
+function guessPort(command) {
+  const m = command.match(/http\.server\s+(\d{2,5})\b/) || command.match(/--port[=\s]+(\d{2,5})\b/);
+  const port = m ? Number(m[1]) : null;
+  return port && port <= 65535 ? port : null;
+}
+
 // Every running process of the given names, with run time and command line.
 async function processes() {
   const found = [];
@@ -142,7 +150,8 @@ async function processes() {
       if (!pid || line.includes('<defunct>') || isZombie(pid)) continue;
       // PM2's own CLI and daemon are tools, not services.
       if (/[\/\s]pm2(\s|$)|God Daemon/.test(line)) continue;
-      found.push({ name, pid, command: space === -1 ? name : line.slice(space + 1).slice(0, 200) });
+      const command = space === -1 ? name : line.slice(space + 1).slice(0, 200);
+      found.push({ name, pid, command, port: guessPort(command) });
     }
   }
   if (found.length) {
@@ -403,7 +412,13 @@ async function status() {
     battery(), services(), processes(), pm2.list(), Promise.resolve(scanPorts()),
   ]);
   const pm2Pids = new Set((pm2List || []).map((p) => p.pid).filter(Boolean));
-  for (const p of procs) if (pm2Pids.has(p.pid) && !p.self) p.managedBy = 'pm2';
+  for (const p of procs) {
+    const managed = (pm2List || []).find((m) => m.pid === p.pid);
+    if (managed && !p.self) {
+      p.managedBy = 'pm2';
+      if (managed.port) p.port = managed.port;
+    }
+  }
   return {
     time: new Date().toISOString(),
     uptime: os.uptime(),
@@ -418,6 +433,7 @@ async function status() {
     ports,
     portScan: { scanning: scanRunning, at: portCache.at || null, tookMs: portCache.tookMs },
     projectsDir: pm2.PROJECTS_DIR,
+    dashboardPort: PORT,
     sshLogins: sshLogins(),
     security: securityStatus(),
     node: process.version,

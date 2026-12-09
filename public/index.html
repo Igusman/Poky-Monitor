@@ -82,6 +82,11 @@
     .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
     .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .btn:disabled { opacity: 0.5; cursor: wait; }
+    a.open { color: var(--accent); text-decoration: none; font-family: ui-monospace, Consolas, monospace; }
+    a.open:hover { text-decoration: underline; }
+    a.open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+    .ports a { color: inherit; text-decoration: none; display: flex; gap: 0.5rem; align-items: baseline; }
+    .ports li:hover { border-color: var(--accent); }
     .pill { display: inline-block; font-family: inherit; font-size: 0.75rem; padding: 0.05rem 0.5rem; border-radius: 999px; border: 1px solid var(--line); }
     .pill.online { color: var(--ok); border-color: var(--ok); }
     .pill.stopped { color: var(--muted); }
@@ -179,7 +184,7 @@
     </section>
 
     <section class="card wide">
-      <p class="label">Ports פתוחים (נסרק כל דקה)</p>
+      <p class="label">Ports פתוחים (נסרק כל דקה, לחיצה פותחת את השירות)</p>
       <ul class="ports" id="ports"><li>–</li></ul>
     </section>
 
@@ -206,6 +211,10 @@
     let lastOk = 0;
 
     const $ = (id) => document.getElementById(id);
+
+    // Link that opens a service on this server in a new tab (services speak plain HTTP).
+    const openLink = (port) =>
+      `<a class="open" href="http://${esc(location.hostname)}:${esc(port)}/" target="_blank" rel="noopener noreferrer">${esc(port)} ↗</a>`;
 
     // Escape text from the server before putting it into HTML.
     const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -312,7 +321,7 @@
                 btn('delete', 'מחיקה', 'danger') + '</td>';
             return `<tr><td>${esc(p.name)}</td>` +
               `<td class="he"><span class="pill ${esc(p.status)}">${esc(STATUS_HE[p.status] || p.status)}</span></td>` +
-              `<td>${p.port ? esc(p.port) : '–'}</td><td class="he">${esc(up)}</td>` +
+              `<td>${p.port ? (p.self ? esc(p.port) : openLink(p.port)) : '–'}</td><td class="he">${esc(up)}</td>` +
               `<td>${esc(p.restarts)}</td><td>${p.memory != null ? esc(bytes(p.memory)) : '–'}</td>${actions}</tr>`;
           }).join('') +
           '</tbody></table>';
@@ -320,12 +329,20 @@
 
       // ----- Open ports with a label for each known one -----
       const labels = { 8022: 'SSH' };
+      if (s.dashboardPort) labels[s.dashboardPort] = 'הדשבורד';
+      for (const p of s.processes || []) if (p.port && !labels[p.port]) labels[p.port] = p.command.split(' ').slice(0, 3).join(' ');
       for (const p of s.pm2 || []) if (p.port) labels[p.port] = p.self ? 'הדשבורד' : p.name;
       const scan = s.portScan || {};
       $('ports').innerHTML = !scan.at
         ? '<li class="empty">סורק בפעם הראשונה…</li>'
         : (s.ports || []).length
-        ? s.ports.map((port) => `<li><b>${esc(port)}</b><span>${esc(labels[port] || 'לא מזוהה')}</span></li>`).join('')
+        ? s.ports.map((port) => {
+            const label = `<b>${esc(port)}</b><span>${esc(labels[port] || 'לא מזוהה')}</span>`;
+            const linkable = port !== 8022 && labels[port] !== 'הדשבורד';
+            return linkable
+              ? `<li><a href="http://${esc(location.hostname)}:${esc(port)}/" target="_blank" rel="noopener noreferrer">${label} ↗</a></li>`
+              : `<li>${label}</li>`;
+          }).join('')
         : '<li class="empty">לא נמצאו Ports פתוחים</li>';
 
       const procs = s.processes || [];
@@ -333,9 +350,10 @@
         $('processes').innerHTML = '<p class="empty">אין תהליכים פעילים.</p>';
       } else {
         $('processes').innerHTML =
-          '<table><thead><tr><th>PID</th><th>זמן ריצה</th><th>פקודה</th><th>פעולות</th></tr></thead><tbody>' +
+          '<table><thead><tr><th>PID</th><th>זמן ריצה</th><th>פקודה</th><th>Port</th><th>פעולות</th></tr></thead><tbody>' +
           procs.map((p) =>
             `<tr><td>${esc(p.pid)}</td><td>${esc(p.elapsed || '–')}</td><td>${esc(p.command)}</td>` +
+            `<td>${p.port && !p.self ? openLink(p.port) : '–'}</td>` +
             (p.self
               ? '<td class="tag">הדשבורד</td>'
               : p.managedBy === 'pm2'
