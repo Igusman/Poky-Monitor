@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -136,7 +136,7 @@ async function processes() {
     for (const line of out.trim().split('\n')) {
       const space = line.indexOf(' ');
       const pid = Number(space === -1 ? line : line.slice(0, space));
-      if (!pid) continue;
+      if (!pid || line.includes('<defunct>') || isZombie(pid)) continue;
       found.push({ name, pid, command: space === -1 ? name : line.slice(space + 1).slice(0, 200) });
     }
   }
@@ -222,6 +222,109 @@ const SECURITY_HEADERS = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
 
+// ---------- Process actions (stop / restart) ----------
+// Only processes listed in DETAIL_PROCESSES can be touched, never the dashboard itself
+// and never sshd, so the dashboard cannot lock you out of the server.
+const MANAGED_LOG = path.join(os.homedir(), 'poky-managed.log');
+
+async function findManaged(pid) {
+  const proc = (await processes()).find((p) => p.pid === pid);
+  if (!proc) return { error: 'process not found or not allowed', code: 404 };
+  if (proc.self) return { error: 'the dashboard cannot stop itself', code: 400 };
+  if (proc.name === 'sshd') return { error: 'sshd is protected', code: 400 };
+  return { proc };
+}
+
+// A process that exited but was not collected yet is a "zombie" (state Z). It counts as gone.
+const isZombie = (pid) => {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+  } catch {
+    return false;
+  }
+};
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return !isZombie(pid);
+  } catch {
+    return false;
+  }
+};
+
+// SIGTERM, wait up to 5 seconds, then SIGKILL if it is still running.
+async function terminate(pid) {
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {
+    return;
+  }
+  for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+  if (alive(pid)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+// Read how a process was started (command line and working folder) so it can be restarted.
+function launchInfo(pid) {
+  const argv = fs.readFileSync(`/proc/${pid}/cmdline`).toString().split('\0').filter(Boolean);
+  const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+  if (!argv.length) throw new Error('empty command line');
+  return { argv, cwd };
+}
+
+async function processAction(action, pid) {
+  const found = await findManaged(pid);
+  if (found.error) return { status: found.code, body: { error: found.error } };
+
+  if (action === 'stop') {
+    await terminate(pid);
+    console.log(`${new Date().toISOString()} stopped ${pid}: ${found.proc.command}`);
+    return { status: 200, body: { ok: true } };
+  }
+
+  // restart
+  let info;
+  try {
+    info = launchInfo(pid);
+  } catch (err) {
+    return { status: 500, body: { error: `cannot read how the process was started: ${err.message}` } };
+  }
+  await terminate(pid);
+  const out = fs.openSync(MANAGED_LOG, 'a');
+  const child = spawn(info.argv[0], info.argv.slice(1), {
+    cwd: info.cwd,
+    detached: true, // keeps running even if the dashboard restarts
+    stdio: ['ignore', out, out],
+  });
+  child.unref();
+  fs.closeSync(out);
+  console.log(`${new Date().toISOString()} restarted ${pid} as ${child.pid}: ${info.argv.join(' ')}`);
+  return { status: 200, body: { ok: true, pid: child.pid } };
+}
+
+// Actions must come from this dashboard's own page. A foreign site cannot add a custom
+// header to a cross-site request (the browser blocks it), so this stops CSRF.
+function sameOriginAction(req) {
+  if (req.method !== 'POST') return false;
+  if (req.headers['x-poky-action'] !== '1') return false;
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      if (new URL(origin).host !== req.headers.host) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function status() {
   const [bat, svc, procs] = await Promise.all([battery(), services(), processes()]);
   return {
@@ -273,6 +376,22 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ error: 'status failed' }));
     }
     return;
+  }
+
+  const action = pathname.match(/^\/api\/processes\/(\d+)\/(stop|restart)$/);
+  if (action) {
+    const json = (code, body) => {
+      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    if (!sameOriginAction(req)) return json(403, { error: 'forbidden' });
+    try {
+      const result = await processAction(action[2], Number(action[1]));
+      return json(result.status, result.body);
+    } catch (err) {
+      console.error(err);
+      return json(500, { error: 'action failed' });
+    }
   }
 
   if (pathname === '/') {

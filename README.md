@@ -36,6 +36,17 @@ fi
 - אחרי `MAX_FAILURES` סיסמאות שגויות (ברירת מחדל 5), ה-IP נחסם ל-`BLOCK_MINUTES` דקות (ברירת מחדל 15). הניסיונות מופיעים בדשבורד וב-Log.
 - Security Headers (CSP, X-Frame-Options ועוד) מונעים הטמעה של הדשבורד באתר אחר וטעינת סקריפטים זרים.
 
+## פעולות על תהליכים
+
+בכרטיס התהליכים יש לכל Process של node או python כפתורי **Restart** ו**עצירה**, עם חלון אישור.
+
+- רק תהליכים מ-`DETAIL_PROCESSES`. את הדשבורד עצמו ואת sshd אי אפשר לעצור מכאן.
+- עצירה: SIGTERM, ואם התהליך לא נסגר תוך 5 שניות, SIGKILL.
+- Restart: אותה פקודה מאותה תיקייה. הפלט של תהליכים שהופעלו מחדש נכתב ל-`~/poky-managed.log`.
+- הגנת CSRF: פעולה מתקבלת רק ב-POST עם ה-Header `X-Poky-Action: 1`, ו-Origin של הדשבורד עצמו. אתר זר לא יכול לשלוח בקשה כזאת.
+
 ## API
 
 `GET /api/status` מחזיר JSON עם כל הנתונים שהדשבורד מציג.
+
+`POST /api/processes/<pid>/stop` ו-`POST /api/processes/<pid>/restart` (עם `X-Poky-Action: 1`).

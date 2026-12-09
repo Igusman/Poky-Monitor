@@ -71,6 +71,23 @@
     td.he { font-family: inherit; direction: rtl; }
     td.tag { font-family: inherit; direction: rtl; color: var(--accent); font-size: 0.8rem; }
     .empty { color: var(--muted); font-size: 0.9rem; margin: 0; }
+    td.actions { font-family: inherit; direction: rtl; white-space: nowrap; }
+    .btn {
+      font: inherit; font-size: 0.8rem; color: var(--text); background: transparent;
+      border: 1px solid var(--line); border-radius: 6px; padding: 0.2rem 0.6rem; cursor: pointer;
+      margin-inline-start: 0.3rem;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
+    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn:disabled { opacity: 0.5; cursor: wait; }
+    #toast {
+      position: fixed; inset-inline: 0; bottom: 1rem; margin: 0 auto; width: fit-content; max-width: 90vw;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+      padding: 0.6rem 1rem; font-size: 0.9rem; opacity: 0; transition: opacity 0.2s; pointer-events: none;
+    }
+    #toast.show { opacity: 1; }
+    #toast.error { border-color: var(--bad); }
     .warn-text { color: var(--warn); }
     .bad-text { color: var(--bad); }
     @media (prefers-reduced-motion: reduce) { .bar > span { transition: none; } }
@@ -130,6 +147,8 @@
       <div id="logins"><p class="empty">–</p></div>
     </section>
   </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
 
   <script>
     const REFRESH_MS = 10000;
@@ -225,10 +244,16 @@
         $('processes').innerHTML = '<p class="empty">אין תהליכים פעילים.</p>';
       } else {
         $('processes').innerHTML =
-          '<table><thead><tr><th>PID</th><th>זמן ריצה</th><th>פקודה</th><th></th></tr></thead><tbody>' +
+          '<table><thead><tr><th>PID</th><th>זמן ריצה</th><th>פקודה</th><th>פעולות</th></tr></thead><tbody>' +
           procs.map((p) =>
             `<tr><td>${esc(p.pid)}</td><td>${esc(p.elapsed || '–')}</td><td>${esc(p.command)}</td>` +
-            `<td class="tag">${p.self ? 'הדשבורד' : ''}</td></tr>`
+            (p.self
+              ? '<td class="tag">הדשבורד</td>'
+              : `<td class="actions">` +
+                `<button class="btn" data-action="restart" data-pid="${esc(p.pid)}" data-cmd="${esc(p.command)}">Restart</button>` +
+                `<button class="btn danger" data-action="stop" data-pid="${esc(p.pid)}" data-cmd="${esc(p.command)}">עצירה</button>` +
+                `</td>`) +
+            '</tr>'
           ).join('') +
           '</tbody></table>';
       }
@@ -274,6 +299,37 @@
       else ago = `לפני ${Math.floor(min / 1440)} ימים`;
       return `${stamp} (${ago})`;
     }
+
+    function toast(message, isError) {
+      const el = $('toast');
+      el.textContent = message;
+      el.classList.toggle('error', Boolean(isError));
+      el.classList.add('show');
+      clearTimeout(toast.timer);
+      toast.timer = setTimeout(() => el.classList.remove('show'), 3500);
+    }
+
+    // One listener for all buttons (the table is re-rendered every refresh).
+    $('processes').addEventListener('click', async (event) => {
+      const btn = event.target.closest('button[data-action]');
+      if (!btn) return;
+      const { action, pid, cmd } = btn.dataset;
+      const verb = action === 'stop' ? 'לעצור' : 'להפעיל מחדש';
+      if (!confirm(`${verb} את התהליך?\n\nPID ${pid}\n${cmd}`)) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/processes/${pid}/${action}`, {
+          method: 'POST',
+          headers: { 'X-Poky-Action': '1' },
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || res.status);
+        toast(action === 'stop' ? `התהליך ${pid} נעצר` : `התהליך הופעל מחדש (PID ${body.pid})`);
+      } catch (err) {
+        toast(`הפעולה נכשלה: ${err.message}`, true);
+      }
+      refresh();
+    });
 
     async function refresh() {
       try {
