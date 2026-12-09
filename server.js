@@ -15,10 +15,11 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const PREFIX = process.env.PREFIX || '/data/data/com.termux/files/usr';
 const SSHD_LOG = process.env.SSHD_LOG || path.join(PREFIX, 'var/log/sshd.log');
-const SERVICES = (process.env.SERVICES || 'sshd,python')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
+const LOGIN_LOG = process.env.LOGIN_LOG || path.join(os.homedir(), '.ssh_logins.log');
+const list = (value) => value.split(',').map((s) => s.trim()).filter(Boolean);
+const SERVICES = list(process.env.SERVICES || 'sshd,python');
+// Processes shown one by one, with PID, run time and command line.
+const DETAIL_PROCESSES = list(process.env.DETAIL_PROCESSES || 'node,python');
 
 const PLACEHOLDERS = ['', 'CHANGE-ME', 'your-password-here'];
 if (PLACEHOLDERS.includes(PASSWORD)) {
@@ -92,10 +93,24 @@ async function services() {
   return result;
 }
 
-// Last successful SSH logins from the sshd log (sshd -E). The log has no timestamps.
-function sshLogins(limit = 5) {
+// Last SSH logins. Preferred source: LOGIN_LOG, written by ~/.bashrc on every SSH login
+// as "<ISO time> <client IP>". Fallback: the sshd log (sshd -E), which has no timestamps.
+function sshLogins(limit = 8) {
   try {
-    return fs
+    const rows = fs
+      .readFileSync(LOGIN_LOG, 'utf8')
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/))
+      .filter((parts) => parts.length >= 2 && !Number.isNaN(Date.parse(parts[0])))
+      .slice(-limit)
+      .reverse()
+      .map(([time, ip]) => ({ time, ip }));
+    return { source: 'login-log', rows };
+  } catch {
+    // No login log yet; fall back to the sshd log.
+  }
+  try {
+    const rows = fs
       .readFileSync(SSHD_LOG, 'utf8')
       .split('\n')
       .filter((line) => line.includes('Accepted'))
@@ -103,11 +118,42 @@ function sshLogins(limit = 5) {
       .reverse()
       .map((line) => {
         const m = line.match(/Accepted (\S+) for (\S+) from (\S+) port (\d+)/);
-        return m ? { method: m[1], user: m[2], ip: m[3] } : { raw: line.slice(0, 200) };
-      });
+        return m ? { time: null, ip: m[3] } : null;
+      })
+      .filter(Boolean);
+    return { source: 'sshd-log', rows };
   } catch {
     return null;
   }
+}
+
+// Every running process of the given names, with run time and command line.
+async function processes() {
+  const found = [];
+  for (const name of DETAIL_PROCESSES) {
+    const out = await run('pgrep', ['-a', '-x', name]);
+    if (!out) continue;
+    for (const line of out.trim().split('\n')) {
+      const space = line.indexOf(' ');
+      const pid = Number(space === -1 ? line : line.slice(0, space));
+      if (!pid) continue;
+      found.push({ name, pid, command: space === -1 ? name : line.slice(space + 1).slice(0, 200) });
+    }
+  }
+  if (found.length) {
+    // etime = how long each process has been running, e.g. "01:23:45" or "2-03:04:05".
+    const out = await run('ps', ['-o', 'pid=,etime=', '-p', found.map((p) => p.pid).join(',')]);
+    const etimes = new Map();
+    for (const line of (out || '').trim().split('\n')) {
+      const [pid, etime] = line.trim().split(/\s+/);
+      if (pid && etime) etimes.set(Number(pid), etime);
+    }
+    for (const p of found) {
+      p.elapsed = etimes.get(p.pid) || null;
+      p.self = p.pid === process.pid;
+    }
+  }
+  return found;
 }
 
 // HTTP Basic Auth. Any username, the password from .env. Compared in constant time.
@@ -121,7 +167,7 @@ function authorized(req) {
 }
 
 async function status() {
-  const [bat, svc] = await Promise.all([battery(), services()]);
+  const [bat, svc, procs] = await Promise.all([battery(), services(), processes()]);
   return {
     time: new Date().toISOString(),
     uptime: os.uptime(),
@@ -131,6 +177,7 @@ async function status() {
     disk: disk(),
     battery: bat,
     services: svc,
+    processes: procs,
     sshLogins: sshLogins(),
     node: process.version,
   };

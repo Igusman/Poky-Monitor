@@ -16,7 +16,17 @@ npm start        # or: npm run dev (restarts on every file change)
 
 - Node 20.6 ומעלה (בשביל `--env-file`)
 - כרטיס הסוללה צריך את אפליקציית Termux:API ואת `pkg install termux-api`
-- רשימת התחברויות ה-SSH צריכה ש-sshd ירוץ עם `-E $PREFIX/var/log/sshd.log`
+- רשימת התחברויות ה-SSH עם שעות: מוסיפים ל-`~/.bashrc` את הרישום הבא (ובלעדיו הדשבורד מציג רק IP, מתוך ה-Log של sshd):
+
+```bash
+# Record SSH logins for poky-monitor
+if [ -n "$SSH_CONNECTION" ]; then
+  echo "$(date -Iseconds) ${SSH_CLIENT%% *}" >> ~/.ssh_logins.log
+fi
+```
+
+  ומוודאים ש-`~/.bash_profile` טוען את `.bashrc` (שורה `source ~/.bashrc`).
+- כרטיס התהליכים מציג כל Process של `node` ו-`python` (אפשר לשנות ב-`DETAIL_PROCESSES` ב-`.env`).
 
 ## אבטחה
 
