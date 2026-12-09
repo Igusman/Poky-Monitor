@@ -189,7 +189,8 @@
       <div id="pm2"><p class="empty">–</p></div>
       <form class="new-service" id="new-service" autocomplete="off">
         <label>שם
-          <input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,31}" placeholder="my-site" dir="ltr">
+          <input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,31}" placeholder="my-site" dir="ltr"
+            title="אותיות קטנות באנגלית, ספרות ומקף בלבד, בלי רווחים. לדוגמה: my-site">
         </label>
         <label>סוג
           <select name="type">
@@ -208,7 +209,7 @@
         </label>
         <button class="btn" type="submit">הוספת שירות</button>
       </form>
-      <p class="hint" id="pm2-hint">אפליקציית Node צריכה להאזין ל-process.env.PORT ול-process.env.HOST.</p>
+      <p class="hint" id="pm2-hint">שם: אותיות קטנות באנגלית, ספרות ומקף (למשל my-site). תיקייה: בתוך projects, למשל site. אפליקציית Node צריכה להאזין ל-process.env.PORT ול-process.env.HOST.</p>
     </section>
 
     <section class="card wide">
@@ -520,6 +521,11 @@
     });
 
     const form = $('new-service');
+    // Help with the service name: lowercase, spaces become "-", other characters are dropped.
+    form.name.addEventListener('input', () => {
+      const clean = form.name.value.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').slice(0, 32);
+      if (clean !== form.name.value) form.name.value = clean;
+    });
     form.type.addEventListener('change', () => {
       const isNode = form.type.value === 'node';
       $('script-field').hidden = !isNode;
