@@ -121,6 +121,11 @@
     </section>
 
     <section class="card wide">
+      <p class="label">אבטחת הדשבורד: ניסיונות כניסה כושלים</p>
+      <div id="security"><p class="empty">–</p></div>
+    </section>
+
+    <section class="card wide">
       <p class="label">התחברויות SSH אחרונות (מהחדשה לישנה)</p>
       <div id="logins"><p class="empty">–</p></div>
     </section>
@@ -227,6 +232,16 @@
           ).join('') +
           '</tbody></table>';
       }
+
+      const sec = s.security || { recentFailures: [], blocked: [] };
+      const blockedHtml = sec.blocked.length
+        ? `<p class="sub bad-text">חסומים כרגע: ${sec.blocked.map((b) => esc(b.ip)).join(', ')}</p>`
+        : '';
+      $('security').innerHTML = sec.recentFailures.length
+        ? '<table><thead><tr><th>מתי</th><th>IP</th></tr></thead><tbody>' +
+          sec.recentFailures.map((f) => `<tr><td class="he">${esc(when(f.time))}</td><td>${esc(f.ip)}</td></tr>`).join('') +
+          '</tbody></table>' + blockedHtml
+        : '<p class="empty">אין ניסיונות כושלים מאז שהדשבורד עלה.</p>' + blockedHtml;
 
       const logins = s.sshLogins;
       if (!logins) {

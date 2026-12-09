@@ -157,14 +157,70 @@ async function processes() {
 }
 
 // HTTP Basic Auth. Any username, the password from .env. Compared in constant time.
-function authorized(req) {
+// Returns 'ok', 'missing' (no credentials sent yet) or 'wrong'.
+function checkAuth(req) {
   const header = req.headers.authorization || '';
-  if (!header.startsWith('Basic ')) return false;
+  if (!header.startsWith('Basic ')) return 'missing';
   const decoded = Buffer.from(header.slice(6), 'base64').toString();
   const given = Buffer.from(decoded.slice(decoded.indexOf(':') + 1));
   const expected = Buffer.from(PASSWORD);
-  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+  const ok = given.length === expected.length && crypto.timingSafeEqual(given, expected);
+  return ok ? 'ok' : 'wrong';
 }
+
+// Brute-force protection: after MAX_FAILURES wrong passwords within the window,
+// the client IP is blocked for BLOCK_MINUTES.
+const MAX_FAILURES = Number(process.env.MAX_FAILURES) || 5;
+const BLOCK_MINUTES = Number(process.env.BLOCK_MINUTES) || 15;
+const failures = new Map(); // ip -> { count, first, blockedUntil }
+const recentFailures = []; // last failed attempts, shown on the dashboard
+
+function clientIp(req) {
+  return String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+}
+
+function isBlocked(ip) {
+  const entry = failures.get(ip);
+  if (!entry || !entry.blockedUntil) return false;
+  if (Date.now() < entry.blockedUntil) return true;
+  failures.delete(ip); // block expired
+  return false;
+}
+
+function recordFailure(ip) {
+  const now = Date.now();
+  const windowMs = BLOCK_MINUTES * 60 * 1000;
+  let entry = failures.get(ip);
+  if (!entry || now - entry.first > windowMs) entry = { count: 0, first: now, blockedUntil: 0 };
+  entry.count += 1;
+  if (entry.count >= MAX_FAILURES) {
+    entry.blockedUntil = now + windowMs;
+    console.warn(`${new Date().toISOString()} blocked ${ip} after ${entry.count} failed logins`);
+  }
+  failures.set(ip, entry);
+  recentFailures.unshift({ time: new Date(now).toISOString(), ip });
+  recentFailures.length = Math.min(recentFailures.length, 10);
+  console.warn(`${new Date().toISOString()} failed login from ${ip}`);
+}
+
+function securityStatus() {
+  const now = Date.now();
+  const blocked = [...failures.entries()]
+    .filter(([, e]) => e.blockedUntil > now)
+    .map(([ip, e]) => ({ ip, until: new Date(e.blockedUntil).toISOString() }));
+  return { recentFailures, blocked };
+}
+
+// Headers that tell the browser to refuse common attacks (framing, sniffing, foreign scripts).
+const SECURITY_HEADERS = {
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; " +
+    "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
 
 async function status() {
   const [bat, svc, procs] = await Promise.all([battery(), services(), processes()]);
@@ -179,6 +235,7 @@ async function status() {
     services: svc,
     processes: procs,
     sshLogins: sshLogins(),
+    security: securityStatus(),
     node: process.version,
   };
 }
@@ -186,7 +243,18 @@ async function status() {
 const INDEX = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
 
 const server = http.createServer(async (req, res) => {
-  if (!authorized(req)) {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+
+  const ip = clientIp(req);
+  if (isBlocked(ip)) {
+    res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': String(BLOCK_MINUTES * 60) });
+    res.end('Too many failed logins. Try again later.');
+    return;
+  }
+
+  const auth = checkAuth(req);
+  if (auth !== 'ok') {
+    if (auth === 'wrong') recordFailure(ip);
     res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="poky-monitor", charset="UTF-8"' });
     res.end('Authentication required');
     return;
@@ -217,6 +285,24 @@ const server = http.createServer(async (req, res) => {
   res.end('Not found');
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`poky-monitor listening on ${HOST}:${PORT}`);
+// When HOST is the Tailscale address, it may not exist yet right after boot.
+// In that case keep retrying instead of crashing.
+function listen() {
+  server.listen(PORT, HOST);
+}
+
+server.on('listening', () => {
+  console.log(`${new Date().toISOString()} poky-monitor listening on ${HOST}:${PORT}`);
 });
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRNOTAVAIL') {
+    console.warn(`${new Date().toISOString()} ${HOST} not available yet (Tailscale down?), retrying in 10s`);
+    setTimeout(listen, 10000);
+    return;
+  }
+  console.error(err);
+  process.exit(1);
+});
+
+listen();
