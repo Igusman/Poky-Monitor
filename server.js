@@ -338,7 +338,7 @@ function sameOriginAction(req) {
 // Android blocks netstat/ss for apps, so open ports are found by trying to connect.
 // Scans localhost and HOST (services bound to the Tailscale address only show there).
 const SCAN_MAX = Number(process.env.SCAN_MAX_PORT) || 10000;
-let portCache = { at: 0, ports: [] };
+let portCache = { at: 0, ports: [], tookMs: null };
 
 function probe(host, port, timeout = 300) {
   return new Promise((resolve) => {
@@ -359,31 +359,48 @@ async function isPortOpen(port) {
   return false;
 }
 
-async function scanPorts() {
-  if (Date.now() - portCache.at < 60000) return portCache.ports;
-  const hosts = [...new Set(['127.0.0.1', HOST === '0.0.0.0' ? '127.0.0.1' : HOST])];
-  const open = new Set();
-  const queue = [];
-  for (let port = 1; port <= SCAN_MAX; port++) queue.push(port);
-  const worker = async () => {
-    while (queue.length) {
-      const port = queue.shift();
-      for (const h of hosts) {
-        if (await probe(h, port)) {
-          open.add(port);
-          break;
+// The scan runs in the background and never delays /api/status: status always returns
+// the last finished scan. On a phone some probes wait for their timeout, so a full scan
+// can take a while.
+let scanRunning = false;
+
+async function runScan() {
+  if (scanRunning) return;
+  scanRunning = true;
+  const started = Date.now();
+  try {
+    const hosts = [...new Set(['127.0.0.1', HOST === '0.0.0.0' ? '127.0.0.1' : HOST])];
+    const open = new Set();
+    const queue = [];
+    for (let port = 1; port <= SCAN_MAX; port++) queue.push(port);
+    const worker = async () => {
+      while (queue.length) {
+        const port = queue.shift();
+        for (const h of hosts) {
+          if (await probe(h, port, 150)) {
+            open.add(port);
+            break;
+          }
         }
       }
-    }
-  };
-  await Promise.all(Array.from({ length: 200 }, worker));
-  portCache = { at: Date.now(), ports: [...open].sort((a, b) => a - b) };
+    };
+    await Promise.all(Array.from({ length: 100 }, worker));
+    portCache = { at: Date.now(), ports: [...open].sort((a, b) => a - b), tookMs: Date.now() - started };
+  } catch (err) {
+    console.error('port scan failed', err);
+  } finally {
+    scanRunning = false;
+  }
+}
+
+function scanPorts() {
+  if (Date.now() - portCache.at > 60000) runScan(); // not awaited
   return portCache.ports;
 }
 
 async function status() {
   const [bat, svc, procs, pm2List, ports] = await Promise.all([
-    battery(), services(), processes(), pm2.list(), scanPorts(),
+    battery(), services(), processes(), pm2.list(), Promise.resolve(scanPorts()),
   ]);
   const pm2Pids = new Set((pm2List || []).map((p) => p.pid).filter(Boolean));
   for (const p of procs) if (pm2Pids.has(p.pid) && !p.self) p.managedBy = 'pm2';
@@ -399,6 +416,7 @@ async function status() {
     processes: procs,
     pm2: pm2List,
     ports,
+    portScan: { scanning: scanRunning, at: portCache.at || null, tookMs: portCache.tookMs },
     projectsDir: pm2.PROJECTS_DIR,
     sshLogins: sshLogins(),
     security: securityStatus(),
@@ -532,6 +550,7 @@ function listen() {
 }
 
 server.on('listening', () => {
+  runScan();
   console.log(`${new Date().toISOString()} poky-monitor listening on ${useTls ? 'https' : 'http'}://${HOST}:${PORT}`);
 });
 

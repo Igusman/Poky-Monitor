@@ -321,7 +321,10 @@
       // ----- Open ports with a label for each known one -----
       const labels = { 8022: 'SSH' };
       for (const p of s.pm2 || []) if (p.port) labels[p.port] = p.self ? 'הדשבורד' : p.name;
-      $('ports').innerHTML = (s.ports || []).length
+      const scan = s.portScan || {};
+      $('ports').innerHTML = !scan.at
+        ? '<li class="empty">סורק בפעם הראשונה…</li>'
+        : (s.ports || []).length
         ? s.ports.map((port) => `<li><b>${esc(port)}</b><span>${esc(labels[port] || 'לא מזוהה')}</span></li>`).join('')
         : '<li class="empty">לא נמצאו Ports פתוחים</li>';
 
