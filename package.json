@@ -1,0 +1,14 @@
+{
+  "name": "poky-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Status dashboard for the Poky home server (Termux on Android)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --env-file=.env server.js",
+    "dev": "node --watch --env-file=.env server.js"
+  },
+  "engines": {
+    "node": ">=20.6"
+  }
+}

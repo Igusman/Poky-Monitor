@@ -1,0 +1,175 @@
+// poky-monitor: a small status dashboard for the Poky home server (Termux on Android).
+// No dependencies. Run with: node --env-file=.env server.js
+//
+// Settings come from .env (never committed). See .env.example.
+
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
+const PREFIX = process.env.PREFIX || '/data/data/com.termux/files/usr';
+const SSHD_LOG = process.env.SSHD_LOG || path.join(PREFIX, 'var/log/sshd.log');
+const SERVICES = (process.env.SERVICES || 'sshd,python')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+const PLACEHOLDERS = ['', 'CHANGE-ME', 'your-password-here'];
+if (PLACEHOLDERS.includes(PASSWORD)) {
+  console.error('Set a real DASHBOARD_PASSWORD in .env before starting.');
+  process.exit(1);
+}
+
+// Run a command and return its stdout, or null if it failed or timed out.
+function run(cmd, args = [], timeout = 5000) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout }, (err, stdout) => resolve(err ? null : String(stdout)));
+  });
+}
+
+// Memory from /proc/meminfo. "available" is the number that matters, not "free".
+function memory() {
+  try {
+    const text = fs.readFileSync('/proc/meminfo', 'utf8');
+    const kb = (key) => {
+      const match = text.match(new RegExp(`^${key}:\\s+(\\d+)`, 'm'));
+      return match ? Number(match[1]) * 1024 : null;
+    };
+    return {
+      total: kb('MemTotal'),
+      available: kb('MemAvailable'),
+      swapTotal: kb('SwapTotal'),
+      swapFree: kb('SwapFree'),
+    };
+  } catch {
+    return { total: os.totalmem(), available: os.freemem(), swapTotal: null, swapFree: null };
+  }
+}
+
+// Disk space of the partition that holds the Termux home folder.
+function disk() {
+  try {
+    const s = fs.statfsSync(os.homedir());
+    return { total: s.blocks * s.bsize, free: s.bavail * s.bsize };
+  } catch {
+    return null;
+  }
+}
+
+// Battery via Termux:API. Returns null if the Termux:API app is not installed.
+async function battery() {
+  const out = await run('termux-battery-status', [], 8000);
+  if (!out) return null;
+  try {
+    const b = JSON.parse(out);
+    return {
+      percentage: b.percentage,
+      status: b.status,
+      plugged: b.plugged,
+      temperature: b.temperature,
+      health: b.health,
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Which watched processes are running. pgrep exits with an error when nothing matches.
+async function services() {
+  const result = {};
+  await Promise.all(
+    SERVICES.map(async (name) => {
+      const out = await run('pgrep', ['-x', name]);
+      result[name] = Boolean(out && out.trim());
+    }),
+  );
+  return result;
+}
+
+// Last successful SSH logins from the sshd log (sshd -E). The log has no timestamps.
+function sshLogins(limit = 5) {
+  try {
+    return fs
+      .readFileSync(SSHD_LOG, 'utf8')
+      .split('\n')
+      .filter((line) => line.includes('Accepted'))
+      .slice(-limit)
+      .reverse()
+      .map((line) => {
+        const m = line.match(/Accepted (\S+) for (\S+) from (\S+) port (\d+)/);
+        return m ? { method: m[1], user: m[2], ip: m[3] } : { raw: line.slice(0, 200) };
+      });
+  } catch {
+    return null;
+  }
+}
+
+// HTTP Basic Auth. Any username, the password from .env. Compared in constant time.
+function authorized(req) {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Basic ')) return false;
+  const decoded = Buffer.from(header.slice(6), 'base64').toString();
+  const given = Buffer.from(decoded.slice(decoded.indexOf(':') + 1));
+  const expected = Buffer.from(PASSWORD);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+async function status() {
+  const [bat, svc] = await Promise.all([battery(), services()]);
+  return {
+    time: new Date().toISOString(),
+    uptime: os.uptime(),
+    load: os.loadavg(),
+    cpus: os.cpus().length,
+    memory: memory(),
+    disk: disk(),
+    battery: bat,
+    services: svc,
+    sshLogins: sshLogins(),
+    node: process.version,
+  };
+}
+
+const INDEX = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
+
+const server = http.createServer(async (req, res) => {
+  if (!authorized(req)) {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="poky-monitor", charset="UTF-8"' });
+    res.end('Authentication required');
+    return;
+  }
+
+  const { pathname } = new URL(req.url, 'http://localhost');
+
+  if (pathname === '/api/status') {
+    try {
+      const body = JSON.stringify(await status());
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(body);
+    } catch (err) {
+      console.error(err);
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'status failed' }));
+    }
+    return;
+  }
+
+  if (pathname === '/') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(INDEX);
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Not found');
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`poky-monitor listening on ${HOST}:${PORT}`);
+});

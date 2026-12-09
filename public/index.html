@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>פוקי · ניטור</title>
+  <style>
+    :root {
+      --bg: #11141b;
+      --panel: #191d27;
+      --line: #2a3040;
+      --text: #e8eaf0;
+      --muted: #8b93a7;
+      --ok: #3ecf8e;
+      --warn: #f2b84b;
+      --bad: #f06a6a;
+      --accent: #6ea8fe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      padding: 1.25rem 1.25rem 0.5rem;
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+    h1 { margin: 0; font-size: 1.5rem; letter-spacing: -0.01em; }
+    h1 small { color: var(--muted); font-weight: 400; font-size: 0.95rem; margin-inline-start: 0.5rem; }
+    #updated { color: var(--muted); font-size: 0.875rem; }
+    #updated.stale { color: var(--bad); }
+    main {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 0.875rem;
+      padding: 0.75rem 1.25rem 2rem;
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 1rem 1.1rem;
+    }
+    .card.wide { grid-column: 1 / -1; }
+    .label { color: var(--muted); font-size: 0.8rem; margin: 0 0 0.35rem; }
+    .value { font-size: 1.75rem; font-weight: 650; margin: 0; font-variant-numeric: tabular-nums; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin: 0.25rem 0 0; font-variant-numeric: tabular-nums; }
+    .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 0.7rem; overflow: hidden; }
+    .bar > span { display: block; height: 100%; background: var(--ok); border-radius: 3px; transition: width 0.4s; }
+    .bar.warn > span { background: var(--warn); }
+    .bar.bad > span { background: var(--bad); }
+    .services { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
+    .services li { display: flex; align-items: center; gap: 0.45rem; font-family: ui-monospace, Consolas, monospace; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); flex: none; }
+    .dot.on { background: var(--ok); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: start; padding: 0.4rem 0.25rem; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: 500; font-size: 0.8rem; }
+    td { font-family: ui-monospace, Consolas, monospace; direction: ltr; text-align: right; }
+    .empty { color: var(--muted); font-size: 0.9rem; margin: 0; }
+    .warn-text { color: var(--warn); }
+    .bad-text { color: var(--bad); }
+    @media (prefers-reduced-motion: reduce) { .bar > span { transition: none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>פוקי <small>ניטור שרת</small></h1>
+    <span id="updated" aria-live="polite">טוען…</span>
+  </header>
+
+  <main>
+    <section class="card">
+      <p class="label">זמן פעילות (Uptime)</p>
+      <p class="value" id="uptime">–</p>
+      <p class="sub" id="load">–</p>
+    </section>
+
+    <section class="card">
+      <p class="label">זיכרון זמין</p>
+      <p class="value" id="mem">–</p>
+      <p class="sub" id="mem-sub">–</p>
+      <div class="bar" id="mem-bar"><span style="width:0"></span></div>
+    </section>
+
+    <section class="card">
+      <p class="label">אחסון פנוי</p>
+      <p class="value" id="disk">–</p>
+      <p class="sub" id="disk-sub">–</p>
+      <div class="bar" id="disk-bar"><span style="width:0"></span></div>
+    </section>
+
+    <section class="card">
+      <p class="label">סוללה</p>
+      <p class="value" id="bat">–</p>
+      <p class="sub" id="bat-sub">–</p>
+      <div class="bar" id="bat-bar"><span style="width:0"></span></div>
+    </section>
+
+    <section class="card wide">
+      <p class="label">שירותים</p>
+      <ul class="services" id="services"><li>–</li></ul>
+    </section>
+
+    <section class="card wide">
+      <p class="label">התחברויות SSH אחרונות (מהחדשה לישנה)</p>
+      <div id="logins"><p class="empty">–</p></div>
+    </section>
+  </main>
+
+  <script>
+    const REFRESH_MS = 10000;
+    let lastOk = 0;
+
+    const $ = (id) => document.getElementById(id);
+
+    // Escape text from the server before putting it into HTML.
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    function bytes(n) {
+      if (n == null) return '–';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0;
+      while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+      return `${n.toFixed(i >= 3 ? 1 : 0)} ${units[i]}`;
+    }
+
+    // Wrap LTR values (like "7.3 GB") so they keep their order inside RTL text.
+    const ltr = (text) => `<bdi dir="ltr">${text}</bdi>`;
+
+    function duration(sec) {
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      if (d > 0) return `${d === 1 ? 'יום אחד' : `${d} ימים`} ו-${h} שע׳`;
+      if (h > 0) return `${h} שע׳ ${m} דק׳`;
+      return `${m} דק׳`;
+    }
+
+    // usedPct drives the bar width; the bar turns yellow/red past the thresholds.
+    function setBar(id, usedPct, warnAt, badAt) {
+      const bar = $(id);
+      const pct = Math.max(0, Math.min(100, usedPct));
+      bar.firstElementChild.style.width = `${pct}%`;
+      bar.classList.toggle('warn', pct >= warnAt && pct < badAt);
+      bar.classList.toggle('bad', pct >= badAt);
+    }
+
+    const BATTERY_STATUS = {
+      CHARGING: 'בטעינה',
+      DISCHARGING: 'לא בטעינה',
+      FULL: 'מלאה',
+      NOT_CHARGING: 'מחובר, לא נטען',
+    };
+
+    function render(s) {
+      $('uptime').textContent = duration(s.uptime);
+      const load = s.load.map((x) => x.toFixed(2)).join(' · ');
+      $('load').textContent = `עומס: ${load}${s.cpus ? ` (${s.cpus} ליבות)` : ''}`;
+
+      const m = s.memory;
+      if (m && m.total) {
+        $('mem').innerHTML = ltr(bytes(m.available));
+        const swap = m.swapTotal ? ` · Swap בשימוש ${ltr(bytes(m.swapTotal - m.swapFree))}` : '';
+        $('mem-sub').innerHTML = `מתוך ${ltr(bytes(m.total))}${swap}`;
+        setBar('mem-bar', 100 - (m.available / m.total) * 100, 75, 90);
+      }
+
+      const d = s.disk;
+      if (d) {
+        $('disk').innerHTML = ltr(bytes(d.free));
+        $('disk-sub').innerHTML = `מתוך ${ltr(bytes(d.total))}`;
+        setBar('disk-bar', 100 - (d.free / d.total) * 100, 80, 90);
+      } else {
+        $('disk').textContent = 'לא זמין';
+      }
+
+      const b = s.battery;
+      if (b) {
+        $('bat').innerHTML = ltr(`${Number(b.percentage)}%`);
+        const temp = Number(b.temperature);
+        const tempClass = temp >= 45 ? 'bad-text' : temp >= 40 ? 'warn-text' : '';
+        $('bat-sub').innerHTML =
+          `${esc(BATTERY_STATUS[b.status] || b.status)} · <span class="${tempClass}">${ltr(temp.toFixed(1) + '°C')}</span>`;
+        // Here the bar shows charge level, so low charge is the bad case.
+        setBar('bat-bar', b.percentage, 101, 101);
+        $('bat-bar').classList.toggle('bad', b.percentage < 20);
+      } else {
+        $('bat').textContent = 'לא זמין';
+        $('bat-sub').textContent = 'צריך את Termux:API';
+      }
+
+      const svc = Object.entries(s.services);
+      $('services').innerHTML = svc.length
+        ? svc.map(([name, on]) =>
+            `<li><span class="dot ${on ? 'on' : ''}" aria-hidden="true"></span>${esc(name)}<span class="sub">${on ? 'פועל' : 'כבוי'}</span></li>`
+          ).join('')
+        : '<li class="empty">לא הוגדרו שירותים</li>';
+
+      const logins = s.sshLogins;
+      if (!logins) {
+        $('logins').innerHTML = '<p class="empty">ה-Log של sshd לא נמצא. sshd צריך לרוץ עם -E.</p>';
+      } else if (!logins.length) {
+        $('logins').innerHTML = '<p class="empty">אין התחברויות רשומות.</p>';
+      } else {
+        $('logins').innerHTML =
+          '<table><thead><tr><th>IP</th><th>משתמש</th><th>שיטה</th></tr></thead><tbody>' +
+          logins.map((l) => l.ip
+            ? `<tr><td>${esc(l.ip)}</td><td>${esc(l.user)}</td><td>${esc(l.method)}</td></tr>`
+            : `<tr><td colspan="3">${esc(l.raw)}</td></tr>`
+          ).join('') +
+          '</tbody></table>';
+      }
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) throw new Error(res.status);
+        render(await res.json());
+        lastOk = Date.now();
+      } catch (err) {
+        console.error(err);
+      }
+      tick();
+    }
+
+    function tick() {
+      const el = $('updated');
+      if (!lastOk) { el.textContent = 'אין חיבור לשרת'; el.classList.add('stale'); return; }
+      const ago = Math.round((Date.now() - lastOk) / 1000);
+      el.textContent = ago < 2 ? 'עודכן עכשיו' : `עודכן לפני ${ago} שנ׳`;
+      el.classList.toggle('stale', ago > REFRESH_MS / 1000 * 3);
+    }
+
+    refresh();
+    setInterval(refresh, REFRESH_MS);
+    setInterval(tick, 1000);
+  </script>
+</body>
+</html>
