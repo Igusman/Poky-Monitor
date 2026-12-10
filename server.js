@@ -587,8 +587,34 @@ function listen() {
   server.listen(PORT, HOST);
 }
 
+// Self health check. Android destroys sockets bound to an address whose network went
+// away (e.g. Tailscale reconnecting), and the process keeps running without listening.
+// Every 30 seconds the dashboard connects to itself; after two failures in a row it
+// exits so PM2 starts it again (and listen() waits for the address if needed).
+const HEALTH_HOST = HOST === '0.0.0.0' ? '127.0.0.1' : HOST;
+let healthFailures = 0;
+let healthTimer = null;
+
+function startHealthCheck() {
+  if (healthTimer) return;
+  healthTimer = setInterval(async () => {
+    if (await probe(HEALTH_HOST, PORT, 3000)) {
+      healthFailures = 0;
+      return;
+    }
+    healthFailures += 1;
+    console.warn(`${new Date().toISOString()} health check failed (${healthFailures}) on ${HEALTH_HOST}:${PORT}`);
+    if (healthFailures >= 2) {
+      console.warn(`${new Date().toISOString()} not listening anymore, exiting so PM2 restarts the dashboard`);
+      process.exit(1);
+    }
+  }, Number(process.env.HEALTH_INTERVAL_MS) || 30000);
+  healthTimer.unref();
+}
+
 server.on('listening', () => {
   runScan();
+  startHealthCheck();
   console.log(`${new Date().toISOString()} poky-monitor listening on ${useTls ? 'https' : 'http'}://${HOST}:${PORT}`);
 });
 
