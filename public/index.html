@@ -100,6 +100,7 @@
     .pill.online { color: var(--ok); border-color: var(--ok); }
     .pill.stopped { color: var(--muted); }
     .pill.errored { color: var(--bad); border-color: var(--bad); }
+    .pill.watch { color: var(--accent); border-color: var(--accent); }
     .ports { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; margin: 0; padding: 0; }
     .ports li { border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.7rem; display: flex; gap: 0.5rem; align-items: baseline; }
     .ports b { font-family: ui-monospace, Consolas, monospace; direction: ltr; }
@@ -428,12 +429,16 @@
                 (p.status === 'online'
                   ? btn('restart', 'Restart') + btn('stop', 'עצירה', 'danger')
                   : btn('start', 'הפעלה')) +
+                (p.kind === 'node'
+                  ? (p.watch ? btn('watch-off', 'כיבוי Watch') : btn('watch-on', 'הפעלת Watch'))
+                  : '') +
                 (p.folder != null
                   ? `<button class="btn" data-edit="${esc(p.folder)}" data-label="${esc(p.name)}">עריכה</button>`
                   : '') +
                 btn('delete', 'מחיקה', 'danger') + '</td>';
             return `<tr><td>${esc(p.name)}</td>` +
-              `<td class="he"><span class="pill ${esc(p.status)}">${esc(STATUS_HE[p.status] || p.status)}</span></td>` +
+              `<td class="he"><span class="pill ${esc(p.status)}">${esc(STATUS_HE[p.status] || p.status)}</span>` +
+              `${p.watch ? ' <span class="pill watch" title="מופעל מחדש אוטומטית בכל שמירה">Watch</span>' : ''}</td>` +
               `<td>${p.port ? (p.self ? esc(p.port) : openLink(p.port)) : '–'}</td><td class="he">${esc(up)}</td>` +
               `<td>${esc(p.restarts)}</td><td>${p.memory != null ? esc(bytes(p.memory)) : '–'}</td>${actions}</tr>`;
           }).join('') +
@@ -479,6 +484,8 @@
               ? '<td class="tag">הדשבורד</td>'
               : p.managedBy === 'pm2'
               ? '<td class="tag">מנוהל ב-PM2</td>'
+              : p.watchedBy
+              ? `<td class="tag" title="ה-Watcher (PID ${esc(p.watchedBy)}) מפעיל אותו מחדש בכל שמירה">מנוהל ע״י Watch</td>`
               : `<td class="actions">` +
                 (p.folder != null
                   ? `<button class="btn" data-edit="${esc(p.folder)}" data-label="${esc(p.command)}"` +
@@ -486,6 +493,10 @@
                   : '') +
                 `<button class="btn" data-action="restart" data-pid="${esc(p.pid)}" data-cmd="${esc(p.command)}">Restart</button>` +
                 `<button class="btn danger" data-action="stop" data-pid="${esc(p.pid)}" data-cmd="${esc(p.command)}">עצירה</button>` +
+                (p.name === 'node'
+                  ? `<button class="btn" data-action="${p.watch ? 'watch-off' : 'watch-on'}" data-pid="${esc(p.pid)}" data-cmd="${esc(p.command)}">` +
+                    `${p.watch ? 'כיבוי Watch' : 'הפעלת Watch'}</button>`
+                  : '') +
                 `</td>`) +
             '</tr>'
           ).join('') +
@@ -548,7 +559,8 @@
       const btn = event.target.closest('button[data-action]');
       if (!btn) return;
       const { action, pid, cmd } = btn.dataset;
-      const verb = action === 'stop' ? 'לעצור' : 'להפעיל מחדש';
+      const verb = { stop: 'לעצור', restart: 'להפעיל מחדש',
+        'watch-on': 'להפעיל מחדש עם --watch', 'watch-off': 'להפעיל מחדש בלי --watch' }[action];
       if (!confirm(`${verb} את התהליך?\n\nPID ${pid}\n${cmd}`)) return;
       btn.disabled = true;
       try {
@@ -558,7 +570,8 @@
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.error || res.status);
-        toast(action === 'stop' ? `התהליך ${pid} נעצר` : `התהליך הופעל מחדש (PID ${body.pid})`);
+        toast(action === 'stop' ? `התהליך ${pid} נעצר` : `התהליך הופעל מחדש (PID ${body.pid})` +
+          (action === 'watch-on' ? ' עם Watch' : action === 'watch-off' ? ' בלי Watch' : ''));
       } catch (err) {
         toast(`הפעולה נכשלה: ${err.message}`, true);
       }
@@ -576,7 +589,10 @@
       return data;
     }
 
-    const PM2_VERB_HE = { start: 'להפעיל', stop: 'לעצור', restart: 'להפעיל מחדש', delete: 'למחוק' };
+    const PM2_VERB_HE = {
+      start: 'להפעיל', stop: 'לעצור', restart: 'להפעיל מחדש', delete: 'למחוק',
+      'watch-on': 'להפעיל Watch (Restart אוטומטי בכל שמירה) עבור', 'watch-off': 'לכבות Watch עבור',
+    };
     $('pm2').addEventListener('click', async (event) => {
       const btn = event.target.closest('button[data-pm2]');
       if (!btn) return;

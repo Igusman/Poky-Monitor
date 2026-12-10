@@ -13,6 +13,7 @@ const { execFile, spawn } = require('node:child_process');
 const net = require('node:net');
 const pm2 = require('./pm2');
 const files = require('./files');
+const { cleanEnv, processEnv } = require('./env');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -178,6 +179,15 @@ function processFiles(pid) {
   }
 }
 
+function parentPid(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) || null;
+  } catch {
+    return null;
+  }
+}
+
 // Port written in the script itself: .listen(5000) or .listen(process.env.PORT || 5000).
 function portFromSource(scriptPath) {
   try {
@@ -212,6 +222,16 @@ async function processes() {
         script: info.script,
       });
     }
+  }
+  // node --watch runs the script as a child process. Mark the watcher and its child,
+  // so the child is not stopped by hand (the watcher would start it again anyway).
+  for (const p of found) {
+    p.ppid = parentPid(p.pid);
+    p.watch = p.name === 'node' && /(^|\s)--watch(\s|=|$)/.test(p.command);
+  }
+  for (const p of found) {
+    const parent = found.find((q) => q.pid === p.ppid);
+    if (parent && parent.watch) p.watchedBy = parent.pid;
   }
   if (found.length) {
     // etime = how long each process has been running, e.g. "01:23:45" or "2-03:04:05".
@@ -306,6 +326,7 @@ async function findManaged(pid) {
   if (!proc) return { error: 'process not found or not allowed', code: 404 };
   if (proc.self) return { error: 'the dashboard cannot stop itself', code: 400 };
   if (proc.name === 'sshd') return { error: 'sshd is protected', code: 400 };
+  if (proc.watchedBy) return { error: 'run by node --watch: use the watcher row', code: 400 };
   const pm2List = await pm2.list();
   if ((pm2List || []).some((p) => p.pid === pid)) {
     return { error: 'managed by PM2: use the services card', code: 400 };
@@ -354,7 +375,9 @@ function launchInfo(pid) {
   const argv = fs.readFileSync(`/proc/${pid}/cmdline`).toString().split('\0').filter(Boolean);
   const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
   if (!argv.length) throw new Error('empty command line');
-  return { argv, cwd };
+  // Same environment the process had; never the dashboard's own (PORT, password...).
+  const env = processEnv(pid) || cleanEnv();
+  return { argv, cwd, env };
 }
 
 async function processAction(action, pid) {
@@ -367,17 +390,23 @@ async function processAction(action, pid) {
     return { status: 200, body: { ok: true } };
   }
 
-  // restart
+  // restart, watch-on, watch-off
   let info;
   try {
     info = launchInfo(pid);
   } catch (err) {
     return { status: 500, body: { error: `cannot read how the process was started: ${err.message}` } };
   }
+  if (action === 'watch-on' || action === 'watch-off') {
+    if (found.proc.name !== 'node') return { status: 400, body: { error: 'watch is only for node processes' } };
+    info.argv = info.argv.filter((a) => a !== '--watch');
+    if (action === 'watch-on') info.argv.splice(1, 0, '--watch');
+  }
   await terminate(pid);
   const out = fs.openSync(MANAGED_LOG, 'a');
   const child = spawn(info.argv[0], info.argv.slice(1), {
     cwd: info.cwd,
+    env: info.env,
     detached: true, // keeps running even if the dashboard restarts
     stdio: ['ignore', out, out],
   });
@@ -594,7 +623,7 @@ async function handler(req, res) {
   }
 
   // PM2: POST /api/pm2/<name>/<start|stop|restart|delete>
-  const pm2Action = pathname.match(/^\/api\/pm2\/([a-z0-9-]{1,32})\/(start|stop|restart|delete)$/);
+  const pm2Action = pathname.match(/^\/api\/pm2\/([a-z0-9-]{1,32})\/(start|stop|restart|delete|watch-on|watch-off)$/);
   if (pm2Action) {
     if (!sameOriginAction(req)) return json(403, { error: 'forbidden' });
     const result = await pm2.action(pm2Action[1], pm2Action[2]);
@@ -616,7 +645,7 @@ async function handler(req, res) {
     return json(result.status, result.body);
   }
 
-  const action = pathname.match(/^\/api\/processes\/(\d+)\/(stop|restart)$/);
+  const action = pathname.match(/^\/api\/processes\/(\d+)\/(stop|restart|watch-on|watch-off)$/);
   if (action) {
     if (!sameOriginAction(req)) return json(403, { error: 'forbidden' });
     try {

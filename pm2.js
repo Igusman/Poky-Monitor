@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { cleanEnv } = require('./env');
 
 const SELF_NAME = process.env.PM2_SELF_NAME || 'poky-monitor';
 const PROJECTS_DIR = path.resolve(process.env.PROJECTS_DIR || path.join(os.homedir(), 'projects'));
@@ -18,7 +19,7 @@ const NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 function pm2(args, extraEnv = {}, timeout = 20000) {
   return new Promise((resolve) => {
-    execFile('pm2', args, { timeout, env: { ...process.env, ...extraEnv } }, (err, stdout, stderr) => {
+    execFile('pm2', args, { timeout, env: { ...cleanEnv(), ...extraEnv } }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: String(stdout), stderr: String(stderr), error: err });
     });
   });
@@ -49,6 +50,9 @@ async function list() {
       port: env.POKY_PORT ? Number(env.POKY_PORT) : env.name === SELF_NAME ? Number(process.env.PORT) || 3000 : null,
       cwd: env.pm_cwd || null,
       self: p.name === SELF_NAME,
+      watch: env.watch === true,
+      // static = Python http.server (watch is pointless there), node = everything else
+      kind: env.POKY_TYPE || (/^python/.test(path.basename(env.pm_exec_path || '')) ? 'static' : 'node'),
     };
   });
 }
@@ -66,11 +70,23 @@ async function save() {
   await pm2(['save', '--force']);
 }
 
+const WATCH_IGNORE = '--ignore-watch=node_modules .git *.log';
+
 async function action(name, verb) {
   const found = await find(name);
   if (found.error) return { status: found.code, body: { error: found.error } };
   if (found.svc.self) return { status: 400, body: { error: 'the dashboard cannot control itself' } };
-  const r = await pm2([verb, String(found.svc.id)]);
+  const id = String(found.svc.id);
+  let r;
+  if (verb === 'watch-on' || verb === 'watch-off') {
+    if (found.svc.kind !== 'node') return { status: 400, body: { error: 'watch is only for Node services' } };
+    // PM2: "restart --watch" turns it on; turning it off needs "stop --watch" then "start".
+    r = verb === 'watch-on'
+      ? await pm2(['restart', id, '--watch', WATCH_IGNORE])
+      : (await pm2(['stop', id, '--watch'])).ok ? await pm2(['start', id]) : { ok: false };
+  } else {
+    r = await pm2([verb, id]);
+  }
   if (!r.ok) return { status: 500, body: { error: `pm2 ${verb} failed` } };
   await save();
   console.log(`${new Date().toISOString()} pm2 ${verb} ${name}`);
@@ -130,7 +146,7 @@ async function create(input, isPortOpen) {
   }
 
   // POKY_PORT lets the dashboard show the port; PORT and HOST are for the app itself.
-  const r = await pm2(args, { POKY_PORT: String(port), PORT: String(port), HOST: SERVICE_BIND });
+  const r = await pm2(args, { POKY_PORT: String(port), POKY_TYPE: type, PORT: String(port), HOST: SERVICE_BIND });
   if (!r.ok) return { status: 500, body: { error: 'pm2 start failed' } };
   await save();
   console.log(`${new Date().toISOString()} pm2 created ${name} (${type}) on ${port} from ${dir}`);
