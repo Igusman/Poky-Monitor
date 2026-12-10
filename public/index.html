@@ -192,14 +192,16 @@
       <p class="reason"></p>
     </section>
 
-    <section class="card wide">
-      <p class="label">שירותים</p>
+    <section class="card wide" id="card-services">
+      <p class="label">שירותים<span class="state"></span></p>
       <ul class="services" id="services"><li>–</li></ul>
+      <p class="reason"></p>
     </section>
 
-    <section class="card wide">
-      <p class="label">שירותים מנוהלים (PM2)</p>
+    <section class="card wide" id="card-pm2">
+      <p class="label">שירותים מנוהלים (PM2)<span class="state"></span></p>
       <div id="pm2"><p class="empty">–</p></div>
+      <p class="reason"></p>
       <form class="new-service" id="new-service" autocomplete="off">
         <label>שם
           <input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,31}" placeholder="my-site" dir="ltr"
@@ -390,6 +392,9 @@
       }
 
       const svc = Object.entries(s.services);
+      setCardState('card-services', [
+        ['sshd' in s.services && !s.services.sshd ? 'bad' : 'ok', 'sshd כבוי: אין גישת SSH לשרת'],
+      ]);
       $('services').innerHTML = svc.length
         ? svc.map(([name, on]) =>
             `<li><span class="dot ${on ? 'on' : ''}" aria-hidden="true"></span>${esc(name)}<span class="sub">${on ? 'פועל' : 'כבוי'}</span></li>`
@@ -426,6 +431,14 @@
           }).join('') +
           '</tbody></table>';
       }
+
+      const pm2List = s.pm2 || [];
+      const errored = pm2List.filter((p) => p.status === 'errored').map((p) => p.name);
+      const stopped = pm2List.filter((p) => p.status === 'stopped').map((p) => p.name);
+      setCardState('card-pm2', [
+        [errored.length ? 'bad' : 'ok', `קרס: ${errored.join(', ')}`],
+        [stopped.length ? 'warn' : 'ok', `עצור: ${stopped.join(', ')}`],
+      ]);
 
       // ----- Open ports with a label for each known one -----
       const labels = { 8022: 'SSH' };

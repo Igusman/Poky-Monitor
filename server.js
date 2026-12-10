@@ -85,15 +85,33 @@ async function battery() {
   }
 }
 
-// Which watched processes are running. pgrep exits with an error when nothing matches.
+// Which watched processes are running. Read straight from /proc instead of "pgrep -x":
+// on Termux pgrep -x misses sshd. A process matches by its internal name (comm) or by the
+// file it was started from, so ".../bin/sshd" counts as sshd but "sshd-session" does not.
+function runningNames() {
+  const names = new Set();
+  let pids = [];
+  try {
+    pids = fs.readdirSync('/proc').filter((d) => /^\d+$/.test(d));
+  } catch {
+    return names;
+  }
+  for (const pid of pids) {
+    try {
+      names.add(fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim());
+      const argv0 = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[0];
+      if (argv0) names.add(path.basename(argv0));
+    } catch {
+      // process ended or belongs to another user
+    }
+  }
+  return names;
+}
+
 async function services() {
+  const names = runningNames();
   const result = {};
-  await Promise.all(
-    SERVICES.map(async (name) => {
-      const out = await run('pgrep', ['-x', name]);
-      result[name] = Boolean(out && out.trim());
-    }),
-  );
+  for (const name of SERVICES) result[name] = names.has(name);
   return result;
 }
 
