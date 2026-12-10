@@ -54,6 +54,15 @@
       padding: 1rem 1.1rem;
     }
     .card.wide { grid-column: 1 / -1; }
+    .card { transition: border-color 0.3s, background-color 0.3s; }
+    .card.warn { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 9%, var(--panel)); }
+    .card.bad { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 11%, var(--panel)); }
+    .card .state { display: none; font-size: 0.75rem; font-weight: 600; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; }
+    .card.warn .state { display: inline-block; color: var(--bg); background: var(--warn); }
+    .card.bad .state { display: inline-block; color: #fff; background: var(--bad); }
+    .card .reason { display: none; font-size: 0.8rem; margin: 0.4rem 0 0; }
+    .card.warn .reason { display: block; color: var(--warn); }
+    .card.bad .reason { display: block; color: var(--bad); }
     .label { color: var(--muted); font-size: 0.8rem; margin: 0 0 0.35rem; }
     .value { font-size: 1.75rem; font-weight: 650; margin: 0; font-variant-numeric: tabular-nums; }
     .sub { color: var(--muted); font-size: 0.85rem; margin: 0.25rem 0 0; font-variant-numeric: tabular-nums; }
@@ -142,7 +151,7 @@
     #toast.error { border-color: var(--bad); }
     .warn-text { color: var(--warn); }
     .bad-text { color: var(--bad); }
-    @media (prefers-reduced-motion: reduce) { .bar > span { transition: none; } }
+    @media (prefers-reduced-motion: reduce) { .bar > span, .card { transition: none; } }
   </style>
 </head>
 <body>
@@ -152,31 +161,35 @@
   </header>
 
   <main>
-    <section class="card">
-      <p class="label">זמן פעילות (Uptime)</p>
+    <section class="card" id="card-uptime">
+      <p class="label">זמן פעילות (Uptime)<span class="state"></span></p>
       <p class="value" id="uptime">–</p>
       <p class="sub" id="load">–</p>
+      <p class="reason"></p>
     </section>
 
-    <section class="card">
-      <p class="label">זיכרון זמין</p>
+    <section class="card" id="card-mem">
+      <p class="label">זיכרון זמין<span class="state"></span></p>
       <p class="value" id="mem">–</p>
       <p class="sub" id="mem-sub">–</p>
       <div class="bar" id="mem-bar"><span style="width:0"></span></div>
+      <p class="reason"></p>
     </section>
 
-    <section class="card">
-      <p class="label">אחסון פנוי</p>
+    <section class="card" id="card-disk">
+      <p class="label">אחסון פנוי<span class="state"></span></p>
       <p class="value" id="disk">–</p>
       <p class="sub" id="disk-sub">–</p>
       <div class="bar" id="disk-bar"><span style="width:0"></span></div>
+      <p class="reason"></p>
     </section>
 
-    <section class="card">
-      <p class="label">סוללה</p>
+    <section class="card" id="card-bat">
+      <p class="label">סוללה<span class="state"></span></p>
       <p class="value" id="bat">–</p>
       <p class="sub" id="bat-sub">–</p>
       <div class="bar" id="bat-bar"><span style="width:0"></span></div>
+      <p class="reason"></p>
     </section>
 
     <section class="card wide">
@@ -288,6 +301,29 @@
       return `${m} דק׳`;
     }
 
+    // Card colors: 'ok', 'warn' (yellow) or 'bad' (red), with a text label and a reason,
+    // so the state is clear without relying on color alone.
+    const LIMITS = {
+      batteryTemp: { warn: 40, bad: 45 },   // °C
+      batteryLow: { warn: 20, bad: 10 },    // % charge, lower is worse
+      memoryUsed: { warn: 75, bad: 90 },    // %
+      diskUsed: { warn: 80, bad: 90 },      // %
+      loadPerCore: { warn: 1, bad: 2 },     // 1-minute load / cores
+    };
+    const RANK = { ok: 0, warn: 1, bad: 2 };
+    const levelHigh = (v, l) => (v >= l.bad ? 'bad' : v >= l.warn ? 'warn' : 'ok');
+    const levelLow = (v, l) => (v <= l.bad ? 'bad' : v <= l.warn ? 'warn' : 'ok');
+
+    // checks: [[level, reason], ...]; the worst one wins.
+    function setCardState(id, checks) {
+      const card = $(id);
+      const worst = checks.reduce((a, c) => (RANK[c[0]] > RANK[a[0]] ? c : a), ['ok', '']);
+      card.classList.toggle('warn', worst[0] === 'warn');
+      card.classList.toggle('bad', worst[0] === 'bad');
+      card.querySelector('.state').textContent = worst[0] === 'bad' ? 'קריטי' : worst[0] === 'warn' ? 'גבוה' : '';
+      card.querySelector('.reason').textContent = checks.filter((c) => c[0] !== 'ok').map((c) => c[1]).join(' · ');
+    }
+
     // usedPct drives the bar width; the bar turns yellow/red past the thresholds.
     function setBar(id, usedPct, warnAt, badAt) {
       const bar = $(id);
@@ -308,20 +344,26 @@
       $('uptime').textContent = duration(s.uptime);
       const load = s.load.map((x) => x.toFixed(2)).join(' · ');
       $('load').textContent = `עומס: ${load}${s.cpus ? ` (${s.cpus} ליבות)` : ''}`;
+      const perCore = s.cpus ? s.load[0] / s.cpus : 0;
+      setCardState('card-uptime', [[levelHigh(perCore, LIMITS.loadPerCore), `עומס גבוה: ${perCore.toFixed(2)} לליבה`]]);
 
       const m = s.memory;
       if (m && m.total) {
         $('mem').innerHTML = ltr(bytes(m.available));
         const swap = m.swapTotal ? ` · Swap בשימוש ${ltr(bytes(m.swapTotal - m.swapFree))}` : '';
         $('mem-sub').innerHTML = `מתוך ${ltr(bytes(m.total))}${swap}`;
-        setBar('mem-bar', 100 - (m.available / m.total) * 100, 75, 90);
+        const memUsed = 100 - (m.available / m.total) * 100;
+        setBar('mem-bar', memUsed, LIMITS.memoryUsed.warn, LIMITS.memoryUsed.bad);
+        setCardState('card-mem', [[levelHigh(memUsed, LIMITS.memoryUsed), `${memUsed.toFixed(0)}% מהזיכרון בשימוש`]]);
       }
 
       const d = s.disk;
       if (d) {
         $('disk').innerHTML = ltr(bytes(d.free));
         $('disk-sub').innerHTML = `מתוך ${ltr(bytes(d.total))}`;
-        setBar('disk-bar', 100 - (d.free / d.total) * 100, 80, 90);
+        const diskUsed = 100 - (d.free / d.total) * 100;
+        setBar('disk-bar', diskUsed, LIMITS.diskUsed.warn, LIMITS.diskUsed.bad);
+        setCardState('card-disk', [[levelHigh(diskUsed, LIMITS.diskUsed), `${diskUsed.toFixed(0)}% מהאחסון בשימוש`]]);
       } else {
         $('disk').textContent = 'לא זמין';
       }
@@ -335,7 +377,13 @@
           `${esc(BATTERY_STATUS[b.status] || b.status)} · <span class="${tempClass}">${ltr(temp.toFixed(1) + '°C')}</span>`;
         // Here the bar shows charge level, so low charge is the bad case.
         setBar('bat-bar', b.percentage, 101, 101);
-        $('bat-bar').classList.toggle('bad', b.percentage < 20);
+        $('bat-bar').classList.toggle('bad', b.percentage < LIMITS.batteryLow.warn);
+        const pct = Number(b.percentage);
+        const charging = b.status === 'CHARGING' || b.status === 'FULL';
+        setCardState('card-bat', [
+          [levelHigh(temp, LIMITS.batteryTemp), `טמפרטורה ${temp.toFixed(1)}°C`],
+          [charging ? 'ok' : levelLow(pct, LIMITS.batteryLow), `סוללה חלשה (${pct}%) ולא בטעינה`],
+        ]);
       } else {
         $('bat').textContent = 'לא זמין';
         $('bat-sub').textContent = 'צריך את Termux:API';
