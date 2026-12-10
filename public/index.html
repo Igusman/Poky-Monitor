@@ -112,6 +112,7 @@
       border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.5rem;
     }
     form.new-service input[dir="ltr"] { text-align: left; }
+    form.new-service input, form.new-service select { width: 100%; min-width: 0; }
     form.new-service input:focus-visible, form.new-service select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     form.new-service .btn { padding: 0.45rem 0.8rem; font-size: 0.9rem; margin: 0; }
     .hint { color: var(--muted); font-size: 0.8rem; margin: 0.5rem 0 0; }
@@ -152,6 +153,38 @@
     #toast.error { border-color: var(--bad); }
     .warn-text { color: var(--warn); }
     .bad-text { color: var(--bad); }
+    /* ---------- Phone layout: tables become stacked cards ---------- */
+    @media (max-width: 640px) {
+      header { padding: 1rem 0.85rem 0.25rem; }
+      main { padding: 0.5rem 0.85rem 2rem; gap: 0.65rem; }
+      .card { padding: 0.85rem 0.9rem; }
+      .value { font-size: 1.5rem; }
+      .card table, .card tbody, .card tr, .card td { display: block; width: 100%; }
+      .card thead { display: none; }
+      .card tr {
+        display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 1.1rem;
+        border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.7rem; margin-bottom: 0.6rem;
+      }
+      .card td.title, .card td.actions, .card td.wide-cell, .card td.tag { grid-column: 1 / -1; }
+      #logins tr, #security tr { grid-template-columns: 1fr; }
+      .card td.title { font-size: 1.05rem; font-weight: 600; padding-bottom: 0.15rem; }
+      .card td.title::before { display: none; }
+      .card td {
+        display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: baseline;
+        gap: 1rem; border: 0; padding: 0.3rem 0; text-align: left; overflow-wrap: anywhere;
+      }
+      .card td.he, .card td.tag, .card td.actions { flex-direction: row; text-align: right; }
+      .card td[data-label]::before {
+        content: attr(data-label); color: var(--muted); font: 0.8rem system-ui, sans-serif; direction: rtl; flex: none;
+      }
+      .card td:empty, .card td.empty-cell { display: none; }
+      .card td.actions { flex-wrap: wrap; justify-content: flex-start; gap: 0.45rem; padding-top: 0.55rem; }
+      .card td.actions::before { display: none; }
+      .btn { min-height: 38px; padding: 0.4rem 0.85rem; font-size: 0.9rem; margin: 0; }
+      form.new-service { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      form.new-service .btn { grid-column: 1 / -1; }
+      .ports li { padding: 0.45rem 0.75rem; }
+    }
     @media (prefers-reduced-motion: reduce) { .bar > span, .card { transition: none; } }
   </style>
 </head>
@@ -286,6 +319,17 @@
       if (!p.port || p.self) return '–';
       if (openPorts.includes(p.port)) return openLink(p.port);
       return `<span class="sub" title="נמצא בקוד, אבל לא נראה פתוח בסריקה האחרונה">${esc(p.port)}?</span>`;
+    }
+
+    // Give every cell the text of its column header, so the phone layout can show
+    // "label: value" when a table is stacked into cards.
+    function labelCells(container) {
+      for (const table of container.querySelectorAll('table')) {
+        const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+        for (const row of table.querySelectorAll('tbody tr')) {
+          [...row.children].forEach((td, i) => { if (heads[i] && !td.classList.contains('actions')) td.dataset.label = heads[i]; });
+        }
+      }
     }
 
     // Escape text from the server before putting it into HTML.
@@ -439,9 +483,9 @@
                   ? `<button class="btn" data-edit="${esc(p.folder)}" data-label="${esc(p.name)}">עריכה</button>`
                   : '') +
                 btn('delete', 'מחיקה', 'danger') + '</td>';
-            return `<tr><td>${esc(p.name)}</td>` +
-              `<td class="he"><span class="pill ${esc(p.status)}">${esc(STATUS_HE[p.status] || p.status)}</span>` +
-              `${p.watch ? ' <span class="pill watch" title="מופעל מחדש אוטומטית בכל שמירה">Watch</span>' : ''}</td>` +
+            return `<tr><td class="title">${esc(p.name)}</td>` +
+              `<td class="he"><span><span class="pill ${esc(p.status)}">${esc(STATUS_HE[p.status] || p.status)}</span>` +
+              `${p.watch ? ' <span class="pill watch" title="מופעל מחדש אוטומטית בכל שמירה">Watch</span>' : ''}</span></td>` +
               `<td>${p.port ? (p.self ? esc(p.port) : openLink(p.port)) : '–'}</td><td class="he">${esc(up)}</td>` +
               `<td>${esc(p.restarts)}</td><td>${p.memory != null ? esc(bytes(p.memory)) : '–'}</td>${actions}</tr>`;
           }).join('') +
@@ -473,7 +517,7 @@
         $('processes').innerHTML =
           '<table><thead><tr><th>PID</th><th>זמן ריצה</th><th>פקודה</th><th>Port</th><th>פעולות</th></tr></thead><tbody>' +
           procs.map((p) =>
-            `<tr><td>${esc(p.pid)}</td><td>${esc(p.elapsed || '–')}</td><td>${esc(p.command)}</td>` +
+            `<tr><td>${esc(p.pid)}</td><td>${esc(p.elapsed || '–')}</td><td class="wide-cell">${esc(p.command)}</td>` +
             `<td>${portCell(p, s.ports || [])}</td>` +
             (p.self
               ? '<td class="tag">הדשבורד</td>'
@@ -524,6 +568,7 @@
           ).join('') +
           '</tbody></table>' + note;
       }
+      for (const id of ['pm2', 'processes', 'logins', 'security']) labelCells($(id));
     }
 
     // "09/12 10:05 (לפני 3 דק׳)"
