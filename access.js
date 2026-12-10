@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const dns = require('node:dns');
 
 const LOG_FILE = process.env.DASHBOARD_LOGIN_LOG || path.join(os.homedir(), '.poky_dashboard_logins.json');
 const GAP_MS = (Number(process.env.VISIT_GAP_MINUTES) || 30) * 60 * 1000;
@@ -20,8 +21,35 @@ const NAMES = new Map(
     .filter(([ip, name]) => ip && name)
 );
 
+// Automatic names: Tailscale's MagicDNS (100.100.100.100) answers reverse lookups for
+// tailnet addresses, e.g. 100.x.x.x -> "iphone-15.tail1234.ts.net". Results are cached;
+// lookups run in the background, so a new name appears on the next refresh.
+const MAGIC_DNS = process.env.MAGIC_DNS || '100.100.100.100';
+const resolver = new dns.promises.Resolver({ timeout: 1500, tries: 1 });
+resolver.setServers([MAGIC_DNS]);
+const auto = new Map(); // ip -> { name, until }
+const HIT_MS = 60 * 60 * 1000;
+const MISS_MS = 10 * 60 * 1000;
+
+function lookup(ip) {
+  const cached = auto.get(ip);
+  if (cached && (cached.pending || cached.until > Date.now())) return;
+  auto.set(ip, { name: cached ? cached.name : null, pending: true });
+  resolver
+    .reverse(ip)
+    .then((hosts) => {
+      const name = (hosts[0] || '').split('.')[0] || null;
+      auto.set(ip, { name, until: Date.now() + (name ? HIT_MS : MISS_MS) });
+    })
+    .catch(() => auto.set(ip, { name: null, until: Date.now() + MISS_MS }));
+}
+
+// Name from DEVICE_NAMES first, otherwise the MagicDNS name (Tailscale addresses only).
 function deviceName(ip) {
-  return NAMES.get(ip) || null;
+  if (NAMES.has(ip)) return NAMES.get(ip);
+  if (network(ip) !== 'Tailscale') return null;
+  lookup(ip);
+  return (auto.get(ip) || {}).name || null;
 }
 
 // "iPhone · Safari", "Windows · Chrome"... from the User-Agent header.
