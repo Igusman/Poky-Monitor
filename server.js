@@ -157,6 +157,40 @@ function guessPort(command) {
   return port && port <= 65535 ? port : null;
 }
 
+// Folder and script of a process, read from /proc. The script is the first argument that
+// looks like a .js/.mjs/.cjs/.py file. Both are given relative to PROJECTS_DIR when they
+// are editable (inside it, not the dashboard), otherwise null.
+function processFiles(pid) {
+  try {
+    const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
+    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+    const scriptArg = argv.slice(1).find((a) => !a.startsWith('-') && /\.(c|m)?js$|\.py$/.test(a));
+    const scriptPath = scriptArg ? path.resolve(cwd, scriptArg) : null;
+    const folder = files.serviceFolder(cwd);
+    let script = null;
+    if (scriptPath) {
+      const scriptFolder = files.serviceFolder(path.dirname(scriptPath));
+      if (scriptFolder !== null) script = [scriptFolder, path.basename(scriptPath)].filter(Boolean).join('/');
+    }
+    return { folder, script, scriptPath };
+  } catch {
+    return { folder: null, script: null, scriptPath: null };
+  }
+}
+
+// Port written in the script itself: .listen(5000) or .listen(process.env.PORT || 5000).
+function portFromSource(scriptPath) {
+  try {
+    if (!scriptPath || fs.statSync(scriptPath).size > 200 * 1024) return null;
+    const src = fs.readFileSync(scriptPath, 'utf8');
+    const m = src.match(/\.listen\(\s*(?:[\w.]+\s*(?:\|\||\?\?)\s*)?(\d{2,5})\b/);
+    const port = m ? Number(m[1]) : null;
+    return port && port <= 65535 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
 // Every running process of the given names, with run time and command line.
 async function processes() {
   const found = [];
@@ -170,7 +204,13 @@ async function processes() {
       // PM2's own CLI and daemon are tools, not services.
       if (/[\/\s]pm2(\s|$)|God Daemon/.test(line)) continue;
       const command = space === -1 ? name : line.slice(space + 1).slice(0, 200);
-      found.push({ name, pid, command, port: guessPort(command) });
+      const info = processFiles(pid);
+      found.push({
+        name, pid, command,
+        port: guessPort(command) || portFromSource(info.scriptPath),
+        folder: info.folder,
+        script: info.script,
+      });
     }
   }
   if (found.length) {
@@ -184,6 +224,7 @@ async function processes() {
     for (const p of found) {
       p.elapsed = etimes.get(p.pid) || null;
       p.self = p.pid === process.pid;
+      if (p.self) Object.assign(p, { port: null, folder: null, script: null });
     }
   }
   return found;

@@ -280,6 +280,14 @@
     const openLink = (port) =>
       `<a class="open" href="http://${esc(location.hostname)}:${esc(port)}/" target="_blank" rel="noopener noreferrer">${esc(port)} ↗</a>`;
 
+    // Port of a raw process: a link when the scan confirms it is open, otherwise the guess
+    // (from the command line or the source code) in grey with a question mark.
+    function portCell(p, openPorts) {
+      if (!p.port || p.self) return '–';
+      if (openPorts.includes(p.port)) return openLink(p.port);
+      return `<span class="sub" title="נמצא בקוד, אבל לא נראה פתוח בסריקה האחרונה">${esc(p.port)}?</span>`;
+    }
+
     // Escape text from the server before putting it into HTML.
     const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -443,7 +451,7 @@
       // ----- Open ports with a label for each known one -----
       const labels = { 8022: 'SSH' };
       if (s.dashboardPort) labels[s.dashboardPort] = 'הדשבורד';
-      for (const p of s.processes || []) if (p.port && !labels[p.port]) labels[p.port] = p.command.split(' ').slice(0, 3).join(' ');
+      for (const p of s.processes || []) if (p.port && !p.self && !labels[p.port]) labels[p.port] = p.command.split(' ').slice(0, 3).join(' ');
       for (const p of s.pm2 || []) if (p.port) labels[p.port] = p.self ? 'הדשבורד' : p.name;
       const scan = s.portScan || {};
       $('ports').innerHTML = !scan.at
@@ -466,12 +474,16 @@
           '<table><thead><tr><th>PID</th><th>זמן ריצה</th><th>פקודה</th><th>Port</th><th>פעולות</th></tr></thead><tbody>' +
           procs.map((p) =>
             `<tr><td>${esc(p.pid)}</td><td>${esc(p.elapsed || '–')}</td><td>${esc(p.command)}</td>` +
-            `<td>${p.port && !p.self ? openLink(p.port) : '–'}</td>` +
+            `<td>${portCell(p, s.ports || [])}</td>` +
             (p.self
               ? '<td class="tag">הדשבורד</td>'
               : p.managedBy === 'pm2'
               ? '<td class="tag">מנוהל ב-PM2</td>'
               : `<td class="actions">` +
+                (p.folder != null
+                  ? `<button class="btn" data-edit="${esc(p.folder)}" data-label="${esc(p.command)}"` +
+                    `${p.script ? ` data-open="${esc(p.script)}"` : ''}>עריכה</button>`
+                  : '') +
                 `<button class="btn" data-action="restart" data-pid="${esc(p.pid)}" data-cmd="${esc(p.command)}">Restart</button>` +
                 `<button class="btn danger" data-action="stop" data-pid="${esc(p.pid)}" data-cmd="${esc(p.command)}">עצירה</button>` +
                 `</td>`) +
@@ -683,14 +695,15 @@
       ed.save.disabled = false;
     }
 
-    function openEditor(folder, label) {
+    async function openEditor(folder, label, fileToOpen) {
       ed.root = folder; ed.dir = folder; ed.file = null; ed.saved = '';
       ed.text.value = ''; ed.text.disabled = true; ed.save.disabled = true;
       ed.text.placeholder = 'בחרו קובץ מהרשימה, או צרו קובץ חדש';
       $('ed-title').textContent = `עורך קבצים: ${label}`;
       setStatus('');
       ed.dialog.showModal();
-      openDir(folder);
+      await openDir(folder);
+      if (fileToOpen) openFile(fileToOpen);
     }
 
     ed.list.addEventListener('click', (event) => {
@@ -733,10 +746,12 @@
     });
     ed.dialog.addEventListener('close', () => { ed.file = null; });
 
-    $('pm2').addEventListener('click', (event) => {
-      const b = event.target.closest('button[data-edit]');
-      if (b) openEditor(b.dataset.edit, b.dataset.label);
-    });
+    for (const id of ['pm2', 'processes']) {
+      $(id).addEventListener('click', (event) => {
+        const b = event.target.closest('button[data-edit]');
+        if (b) openEditor(b.dataset.edit, b.dataset.label, b.dataset.open);
+      });
+    }
 
     async function refresh() {
       try {
