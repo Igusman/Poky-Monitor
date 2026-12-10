@@ -26,6 +26,25 @@ function pm2(args, extraEnv = {}, timeout = 20000) {
 }
 
 // Returns null when pm2 is not installed or not running.
+// For services started by hand with --env-file=<file>: read PORT and whether TLS is set
+// from that file. Only these keys are read; nothing else from the file leaves this function.
+function envFileInfo(env) {
+  const args = [].concat(env.node_args || [], env.interpreter_args || []).join(' ');
+  const m = args.match(/--env-file(?:-if-exists)?=(?:"([^"]+)"|(\S+))/);
+  if (!m) return {};
+  const file = path.resolve(env.pm_cwd || '/', m[1] || m[2]);
+  try {
+    const values = {};
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+      const kv = line.match(/^\s*(PORT|TLS_CERT|TLS_KEY)\s*=\s*"?([^"#\r]*)"?/);
+      if (kv) values[kv[1]] = kv[2].trim();
+    }
+    return { port: Number(values.PORT) || null, tls: Boolean(values.TLS_CERT && values.TLS_KEY) };
+  } catch {
+    return {};
+  }
+}
+
 async function list() {
   const r = await pm2(['jlist']);
   if (!r.ok) return null;
@@ -38,6 +57,8 @@ async function list() {
   }
   return raw.map((p) => {
     const env = p.pm2_env || {};
+    const fromFile = env.POKY_PORT ? {} : envFileInfo(env);
+    const self = p.name === SELF_NAME;
     return {
       id: p.pm_id,
       name: p.name,
@@ -47,7 +68,8 @@ async function list() {
       restarts: env.restart_time || 0,
       memory: p.monit ? p.monit.memory : null,
       cpu: p.monit ? p.monit.cpu : null,
-      port: env.POKY_PORT ? Number(env.POKY_PORT) : env.name === SELF_NAME ? Number(process.env.PORT) || 3000 : null,
+      port: env.POKY_PORT ? Number(env.POKY_PORT) : self ? Number(process.env.PORT) || 3000 : fromFile.port || null,
+      tls: self ? Boolean(process.env.TLS_CERT && process.env.TLS_KEY) : Boolean(fromFile.tls),
       cwd: env.pm_cwd || null,
       self: p.name === SELF_NAME,
       watch: env.watch === true,

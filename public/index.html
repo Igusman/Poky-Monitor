@@ -316,9 +316,12 @@
 
     const $ = (id) => document.getElementById(id);
 
-    // Link that opens a service on this server in a new tab (services speak plain HTTP).
+    // Address of a service on this server: https for PM2 services that use TLS, http otherwise.
+    let httpsPorts = new Set();
+    const serviceUrl = (port) =>
+      `${httpsPorts.has(Number(port)) ? 'https' : 'http'}://${esc(location.hostname)}:${esc(port)}/`;
     const openLink = (port) =>
-      `<a class="open" href="http://${esc(location.hostname)}:${esc(port)}/" target="_blank" rel="noopener noreferrer">${esc(port)} ↗</a>`;
+      `<a class="open" href="${serviceUrl(port)}" target="_blank" rel="noopener noreferrer">${esc(port)} ↗</a>`;
 
     // Port of a raw process: a link when the scan confirms it is open, otherwise the guess
     // (from the command line or the source code) in grey with a question mark.
@@ -406,6 +409,7 @@
     };
 
     function render(s) {
+      httpsPorts = new Set((s.pm2 || []).filter((p) => p.tls && p.port).map((p) => p.port));
       $('uptime').textContent = duration(s.uptime);
       const load = s.load.map((x) => x.toFixed(2)).join(' · ');
       $('load').textContent = `עומס: ${load}${s.cpus ? ` (${s.cpus} ליבות)` : ''}`;
@@ -512,7 +516,7 @@
             const label = `<b>${esc(port)}</b><span>${esc(labels[port] || 'לא מזוהה')}</span>`;
             const linkable = port !== 8022 && labels[port] !== 'הדשבורד';
             return linkable
-              ? `<li><a href="http://${esc(location.hostname)}:${esc(port)}/" target="_blank" rel="noopener noreferrer">${label} ↗</a></li>`
+              ? `<li><a href="${serviceUrl(port)}" target="_blank" rel="noopener noreferrer">${label} ↗</a></li>`
               : `<li>${label}</li>`;
           }).join('')
         : '<li class="empty">לא נמצאו Ports פתוחים</li>';
