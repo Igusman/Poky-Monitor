@@ -326,12 +326,16 @@
     const levelLow = (v, l) => (v <= l.bad ? 'bad' : v <= l.warn ? 'warn' : 'ok');
 
     // checks: [[level, reason], ...]; the worst one wins.
-    function setCardState(id, checks) {
+    // labels: badge text per level. Number cards say "high"/"critical"; service cards
+    // pass "warning"/"fault", which fits a stopped or crashed service better.
+    const NUMBER_LABELS = { warn: 'גבוה', bad: 'קריטי' };
+    const SERVICE_LABELS = { warn: 'אזהרה', bad: 'תקלה' };
+    function setCardState(id, checks, labels = NUMBER_LABELS) {
       const card = $(id);
       const worst = checks.reduce((a, c) => (RANK[c[0]] > RANK[a[0]] ? c : a), ['ok', '']);
       card.classList.toggle('warn', worst[0] === 'warn');
       card.classList.toggle('bad', worst[0] === 'bad');
-      card.querySelector('.state').textContent = worst[0] === 'bad' ? 'קריטי' : worst[0] === 'warn' ? 'גבוה' : '';
+      card.querySelector('.state').textContent = worst[0] === 'ok' ? '' : labels[worst[0]];
       card.querySelector('.reason').textContent = checks.filter((c) => c[0] !== 'ok').map((c) => c[1]).join(' · ');
     }
 
@@ -403,7 +407,7 @@
       const svc = Object.entries(s.services);
       setCardState('card-services', [
         ['sshd' in s.services && !s.services.sshd ? 'bad' : 'ok', 'sshd כבוי: אין גישת SSH לשרת'],
-      ]);
+      ], SERVICE_LABELS);
       $('services').innerHTML = svc.length
         ? svc.map(([name, on]) =>
             `<li><span class="dot ${on ? 'on' : ''}" aria-hidden="true"></span>${esc(name)}<span class="sub">${on ? 'פועל' : 'כבוי'}</span></li>`
@@ -451,7 +455,7 @@
       setCardState('card-pm2', [
         [errored.length ? 'bad' : 'ok', `קרס: ${errored.join(', ')}`],
         [stopped.length ? 'warn' : 'ok', `עצור: ${stopped.join(', ')}`],
-      ]);
+      ], SERVICE_LABELS);
 
       // ----- Open ports with a label for each known one -----
       const labels = { 8022: 'SSH' };
