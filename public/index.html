@@ -101,6 +101,8 @@
     .pill.stopped { color: var(--warn); border-color: var(--warn); }
     .pill.errored { color: var(--bad); border-color: var(--bad); }
     .pill.watch { color: var(--accent); border-color: var(--accent); }
+    .pill.me { color: var(--ok); border-color: var(--ok); margin-inline-start: 0.4rem; }
+    .ip { color: var(--muted); }
     .ports { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; margin: 0; padding: 0; }
     .ports li { border: 1px solid var(--line); border-radius: 8px; padding: 0.35rem 0.7rem; display: flex; gap: 0.5rem; align-items: baseline; }
     .ports b { font-family: ui-monospace, Consolas, monospace; direction: ltr; }
@@ -166,7 +168,7 @@
         border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.7rem; margin-bottom: 0.6rem;
       }
       .card td.title, .card td.actions, .card td.wide-cell, .card td.tag { grid-column: 1 / -1; }
-      #logins tr, #security tr { grid-template-columns: 1fr; }
+      #logins tr, #security tr, #visits tr { grid-template-columns: 1fr; }
       .card td.title { font-size: 1.05rem; font-weight: 600; padding-bottom: 0.15rem; }
       .card td.title::before { display: none; }
       .card td {
@@ -273,6 +275,11 @@
     <section class="card wide">
       <p class="label">אבטחת הדשבורד: ניסיונות כניסה כושלים</p>
       <div id="security"><p class="empty">–</p></div>
+    </section>
+
+    <section class="card wide">
+      <p class="label">כניסות לדשבורד (מהחדשה לישנה)</p>
+      <div id="visits"><p class="empty">–</p></div>
     </section>
 
     <section class="card wide">
@@ -562,13 +569,33 @@
           ? '<p class="sub">השעות יופיעו אחרי שמוסיפים את רישום ההתחברויות ל-.bashrc (ראו README).</p>'
           : '';
         $('logins').innerHTML =
-          '<table><thead><tr><th>מתי</th><th>IP</th></tr></thead><tbody>' +
+          '<table><thead><tr><th>מתי</th><th>מאיפה</th></tr></thead><tbody>' +
           logins.rows.map((l) =>
-            `<tr><td class="he">${l.time ? esc(when(l.time)) : '–'}</td><td>${esc(l.ip)}</td></tr>`
+            `<tr><td class="he">${l.time ? esc(when(l.time)) : '–'}</td><td class="he">${from(l)}</td></tr>`
           ).join('') +
           '</tbody></table>' + note;
       }
-      for (const id of ['pm2', 'processes', 'logins', 'security']) labelCells($(id));
+      const visits = s.dashboardLogins || [];
+      $('visits').innerHTML = visits.length
+        ? '<table><thead><tr><th>נכנס</th><th>פעיל לאחרונה</th><th>מכשיר</th><th>מאיפה</th></tr></thead><tbody>' +
+          visits.map((v) => {
+            const idle = (Date.now() - Date.parse(v.last)) / 60000;
+            const me = v.current ? '<span class="pill me">המכשיר הזה</span>' : '';
+            return `<tr><td class="he">${esc(when(v.start))}</td>` +
+              `<td class="he">${idle < 2 ? 'עכשיו' : esc(when(v.last))}</td>` +
+              `<td class="he">${ltr(esc(v.device))}${me}</td>` +
+              `<td class="he">${from(v)}</td></tr>`;
+          }).join('') +
+          '</tbody></table>'
+        : '<p class="empty">אין עדיין כניסות רשומות.</p>';
+
+      for (const id of ['pm2', 'processes', 'logins', 'security', 'visits']) labelCells($(id));
+    }
+
+    // "Tailscale 100.x.x.x" or the name from DEVICE_NAMES in .env
+    function from(row) {
+      const label = row.name || row.network || '';
+      return `${esc(label)} <span class="ip">${ltr(esc(row.ip))}</span>`;
     }
 
     // "09/12 10:05 (לפני 3 דק׳)"

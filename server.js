@@ -13,6 +13,7 @@ const { execFile, spawn } = require('node:child_process');
 const net = require('node:net');
 const pm2 = require('./pm2');
 const files = require('./files');
+const access = require('./access');
 const { cleanEnv, processEnv } = require('./env');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -127,7 +128,7 @@ function sshLogins(limit = 8) {
       .filter((parts) => parts.length >= 2 && !Number.isNaN(Date.parse(parts[0])))
       .slice(-limit)
       .reverse()
-      .map(([time, ip]) => ({ time, ip }));
+      .map(([time, ip]) => ({ time, ip, network: access.network(ip), name: access.deviceName(ip) }));
     return { source: 'login-log', rows };
   } catch {
     // No login log yet; fall back to the sshd log.
@@ -141,7 +142,7 @@ function sshLogins(limit = 8) {
       .reverse()
       .map((line) => {
         const m = line.match(/Accepted (\S+) for (\S+) from (\S+) port (\d+)/);
-        return m ? { time: null, ip: m[3] } : null;
+        return m ? { time: null, ip: m[3], network: access.network(m[3]), name: access.deviceName(m[3]) } : null;
       })
       .filter(Boolean);
     return { source: 'sshd-log', rows };
@@ -496,7 +497,7 @@ function scanPorts() {
   return portCache.ports;
 }
 
-async function status() {
+async function status(viewer = {}) {
   const [bat, svc, procs, pm2List, ports] = await Promise.all([
     battery(), services(), processes(), pm2.list(), Promise.resolve(scanPorts()),
   ]);
@@ -524,6 +525,7 @@ async function status() {
     projectsDir: pm2.PROJECTS_DIR,
     dashboardPort: PORT,
     sshLogins: sshLogins(),
+    dashboardLogins: access.list(viewer.ip, viewer.ua),
     security: securityStatus(),
     node: process.version,
   };
@@ -582,11 +584,13 @@ async function handler(req, res) {
     return;
   }
 
+  access.record(ip, req.headers['user-agent']);
+
   const { pathname } = new URL(req.url, 'http://localhost');
 
   if (pathname === '/api/status') {
     try {
-      const body = JSON.stringify(await status());
+      const body = JSON.stringify(await status({ ip, ua: req.headers['user-agent'] }));
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(body);
     } catch (err) {
