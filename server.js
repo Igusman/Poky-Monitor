@@ -532,7 +532,13 @@ async function status(viewer = {}) {
   };
 }
 
-const INDEX = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
+// The page starts with this device's name (title and heading), so the tab is right before any data loads.
+const escHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const INDEX = Buffer.from(
+  fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8')
+    .replace('<title>פוקי · ניטור</title>', `<title>${escHtml(peers.NODE_NAME)} · ניטור</title>`)
+    .replace('<span id="node-name">פוקי</span>', `<span id="node-name">${escHtml(peers.NODE_NAME)}</span>`)
+);
 
 // HTTPS when TLS_CERT and TLS_KEY point to certificate files (e.g. made with mkcert).
 // Without them the dashboard stays on plain HTTP.

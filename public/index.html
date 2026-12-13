@@ -931,6 +931,7 @@
       }
       document.body.classList.toggle('remote', current !== 'self');
       $('node-name').textContent = nodeLabel(current);
+      document.title = `${nodeLabel(current)} · ניטור`; // the tab shows which server you are looking at
       renderNodes();
       const err = $('node-error');
       const s = current === 'self' ? selfStatus : peer.ok ? peer.status : null;
