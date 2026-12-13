@@ -38,6 +38,16 @@
     h1 { margin: 0; font-size: 1.5rem; letter-spacing: -0.01em; }
     h1 small { color: var(--muted); font-weight: 400; font-size: 0.95rem; margin-inline-start: 0.5rem; }
     #updated { color: var(--muted); font-size: 0.875rem; }
+    /* Buttons that open another server's own dashboard (SERVER_LINKS in .env) */
+    .switch { display: flex; gap: 0.35rem; margin-inline-start: auto; }
+    .switch:empty { display: none; }
+    .switch a {
+      color: var(--muted); text-decoration: none; font-size: 0.875rem; padding: 0.25rem 0.75rem;
+      border: 1px solid var(--line); border-radius: 999px; white-space: nowrap;
+    }
+    .switch a:hover { color: var(--text); border-color: var(--accent); }
+    .switch a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .switch a[aria-current="page"] { color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 600; }
     /* Device bar: every server in one place; the selected one fills the dashboard */
     .nodes { max-width: 1100px; margin: 0 auto; padding: 0.25rem 1.25rem 0.25rem; display: flex; gap: 0.6rem; overflow-x: auto; }
     .node {
@@ -212,6 +222,7 @@
 <body>
   <header>
     <h1><span id="node-name">פוקי</span> <small>ניטור שרת</small></h1>
+    <nav class="switch" aria-label="מעבר בין שרתים"><!--SERVER_LINKS--></nav>
     <span id="updated" aria-live="polite">טוען…</span>
   </header>
   <nav class="nodes" id="nodes" aria-label="מכשירים" hidden></nav>

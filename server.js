@@ -532,12 +532,31 @@ async function status(viewer = {}) {
   };
 }
 
+// SERVER_LINKS=פוקי=https://poco-x3-nfc-poky:3000,שימי=https://mi-a3:3000
+// Buttons in the header that open each server's own dashboard. The one named like NODE_NAME is
+// marked as the current page. Only http(s) addresses are accepted.
+function serverLinks() {
+  return String(process.env.SERVER_LINKS || '')
+    .split(',')
+    .map((pair) => {
+      const i = pair.indexOf('=');
+      return i > 0 ? [pair.slice(0, i).trim(), pair.slice(i + 1).trim()] : null;
+    })
+    .filter((p) => p && p[0] && /^https?:\/\/[^\s"'<>]+$/.test(p[1]))
+    .map(([name, url]) => {
+      const here = name === process.env.NODE_NAME;
+      return `<a href="${escHtml(url)}"${here ? ' aria-current="page"' : ''}>${escHtml(name)}</a>`;
+    })
+    .join('');
+}
+
 // The page starts with this device's name (title and heading), so the tab is right before any data loads.
 const escHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const INDEX = Buffer.from(
   fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8')
     .replace('<title>פוקי · ניטור</title>', `<title>${escHtml(peers.NODE_NAME)} · ניטור</title>`)
     .replace('<span id="node-name">פוקי</span>', `<span id="node-name">${escHtml(peers.NODE_NAME)}</span>`)
+    .replace('<!--SERVER_LINKS-->', serverLinks())
 );
 
 // HTTPS when TLS_CERT and TLS_KEY point to certificate files (e.g. made with mkcert).
