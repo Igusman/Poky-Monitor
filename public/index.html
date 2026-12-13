@@ -868,6 +868,7 @@
     // ---------- devices ----------
     let nodes = { self: { label: 'פוקי' }, peers: [] };
     let selfStatus = null;
+    let nodesLoaded = false;
     let current = 'self';
     try { current = localStorage.getItem('pokyNode') || 'self'; } catch { /* private mode */ }
 
@@ -896,7 +897,7 @@
       const bar = $('nodes');
       if (!nodes.peers.length) { bar.hidden = true; return; }
       bar.hidden = false;
-      const items = [{ id: 'self', label: nodes.self.label, ok: Boolean(selfStatus), status: selfStatus, error: 'אין חיבור' },
+      const items = [{ id: 'self', label: nodes.self.label, ok: Boolean(selfStatus), status: selfStatus, error: lastOk ? 'אין חיבור' : 'טוען…' },
         ...nodes.peers];
       bar.innerHTML = items.map((n) => {
         const sum = n.ok && n.status ? summary(n.status) : null;
@@ -924,7 +925,10 @@
     // Fill the dashboard with the selected device.
     function showCurrent() {
       const peer = current === 'self' ? null : nodes.peers.find((p) => p.id === current);
-      if (current !== 'self' && !peer) current = 'self';
+      if (current !== 'self' && !peer) {
+        if (!nodesLoaded) return; // the remembered device appears once the list arrives
+        current = 'self';
+      }
       document.body.classList.toggle('remote', current !== 'self');
       $('node-name').textContent = nodeLabel(current);
       renderNodes();
@@ -942,21 +946,29 @@
       if (s) render(s);
     }
 
-    async function refresh() {
+    // This device and the other devices load separately: a slow or offline device
+    // never holds up this device's numbers.
+    async function refreshNodes() {
       try {
-        const [res, nodesRes] = await Promise.all([
-          fetch('/api/status', { cache: 'no-store' }),
-          fetch('/api/nodes', { cache: 'no-store' }).catch(() => null),
-        ]);
+        const res = await fetch('/api/nodes', { cache: 'no-store' });
+        if (res.ok) { nodes = await res.json(); nodesLoaded = true; }
+      } catch { /* keep the last list */ }
+      showCurrent();
+    }
+
+    async function refresh() {
+      const nodesDone = refreshNodes();
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
         if (!res.ok) throw new Error(res.status);
         selfStatus = await res.json();
-        if (nodesRes && nodesRes.ok) nodes = await nodesRes.json();
         lastOk = Date.now();
-        showCurrent();
+        if (current === 'self') showCurrent();
       } catch (err) {
         console.error(err);
       }
       tick();
+      await nodesDone;
     }
 
     function tick() {
