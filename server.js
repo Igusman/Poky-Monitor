@@ -14,6 +14,7 @@ const net = require('node:net');
 const pm2 = require('./pm2');
 const files = require('./files');
 const access = require('./access');
+const peers = require('./peers');
 const { cleanEnv, processEnv } = require('./env');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -605,6 +606,19 @@ async function handler(req, res) {
     res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(body));
   };
+
+  // Devices: this one plus the peers from .env, each with its latest status.
+  if (pathname === '/api/nodes') {
+    return json(200, { self: { label: peers.NODE_NAME }, peers: await peers.overview() });
+  }
+
+  // PM2 on another device: POST /api/peers/<id>/pm2/<name>/<start|stop|restart>
+  const peerPm2 = pathname.match(/^\/api\/peers\/([a-z0-9-]{1,32})\/pm2\/([a-z0-9-]{1,32})\/(start|stop|restart)$/);
+  if (peerPm2) {
+    if (req.method !== 'POST' || !sameOriginAction(req)) return json(403, { error: 'forbidden' });
+    const result = await peers.pm2Action(peerPm2[1], peerPm2[2], peerPm2[3]);
+    return json(result.status, result.body);
+  }
 
   // File editor. Reads are GET (a foreign site cannot read the response); writes are
   // POST with the same CSRF checks as every other action.

@@ -38,6 +38,25 @@
     h1 { margin: 0; font-size: 1.5rem; letter-spacing: -0.01em; }
     h1 small { color: var(--muted); font-weight: 400; font-size: 0.95rem; margin-inline-start: 0.5rem; }
     #updated { color: var(--muted); font-size: 0.875rem; }
+    /* Device bar: every server in one place; the selected one fills the dashboard */
+    .nodes { max-width: 1100px; margin: 0 auto; padding: 0.25rem 1.25rem 0.25rem; display: flex; gap: 0.6rem; overflow-x: auto; }
+    .node {
+      flex: 0 0 auto; min-width: 11.5rem; text-align: start; font: inherit; color: var(--text); cursor: pointer;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem 0.8rem;
+    }
+    .node:hover { border-color: var(--accent); }
+    .node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .node[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .node .name { display: flex; align-items: center; gap: 0.45rem; font-weight: 600; }
+    .node .dot.warn { background: var(--warn); }
+    .node .stats { color: var(--muted); font-size: 0.8rem; margin-top: 0.15rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .node .stats.err { color: var(--bad); white-space: normal; max-width: 14rem; }
+    .node-error { max-width: 1100px; margin: 0.75rem auto 0; padding: 0 1.25rem; }
+    .node-error p { margin: 0; border: 1px solid var(--bad); border-radius: 10px; padding: 0.9rem 1rem; color: var(--bad);
+      background: color-mix(in srgb, var(--bad) 9%, var(--panel)); }
+    /* Another device: read-only except PM2 start/stop/restart */
+    body.remote [data-action], body.remote [data-edit], body.remote #new-service,
+    body.remote [data-pm2="delete"], body.remote [data-pm2="watch-on"], body.remote [data-pm2="watch-off"] { display: none !important; }
     #updated.stale { color: var(--bad); }
     main {
       display: grid;
@@ -192,9 +211,11 @@
 </head>
 <body>
   <header>
-    <h1>פוקי <small>ניטור שרת</small></h1>
+    <h1><span id="node-name">פוקי</span> <small>ניטור שרת</small></h1>
     <span id="updated" aria-live="polite">טוען…</span>
   </header>
+  <nav class="nodes" id="nodes" aria-label="מכשירים" hidden></nav>
+  <div class="node-error" id="node-error" hidden><p></p></div>
 
   <main>
     <section class="card" id="card-uptime">
@@ -318,8 +339,9 @@
 
     // Address of a service on this server: https for PM2 services that use TLS, http otherwise.
     let httpsPorts = new Set();
+    let linkHost = location.hostname; // the selected device's address
     const serviceUrl = (port) =>
-      `${httpsPorts.has(Number(port)) ? 'https' : 'http'}://${esc(location.hostname)}:${esc(port)}/`;
+      `${httpsPorts.has(Number(port)) ? 'https' : 'http'}://${esc(linkHost)}:${esc(port)}/`;
     const openLink = (port) =>
       `<a class="open" href="${serviceUrl(port)}" target="_blank" rel="noopener noreferrer">${esc(port)} ↗</a>`;
 
@@ -669,10 +691,13 @@
       if (!btn) return;
       const { pm2: verb, name } = btn.dataset;
       const extra = verb === 'delete' ? '\n\nהשירות יוסר מ-PM2. הקבצים בתיקייה לא נמחקים.' : '';
-      if (!confirm(`${PM2_VERB_HE[verb]} את השירות ${name}?${extra}`)) return;
+      const where = current === 'self' ? '' : ` ב${nodeLabel(current)}`;
+      if (!confirm(`${PM2_VERB_HE[verb]} את השירות ${name}${where}?${extra}`)) return;
       btn.disabled = true;
       try {
-        await post(`/api/pm2/${encodeURIComponent(name)}/${verb}`);
+        await post(current === 'self'
+          ? `/api/pm2/${encodeURIComponent(name)}/${verb}`
+          : `/api/peers/${encodeURIComponent(current)}/pm2/${encodeURIComponent(name)}/${verb}`);
         toast(`בוצע: ${name}`);
       } catch (err) {
         toast(`הפעולה נכשלה: ${err.message}`, true);
@@ -840,12 +865,94 @@
       });
     }
 
+    // ---------- devices ----------
+    let nodes = { self: { label: 'פוקי' }, peers: [] };
+    let selfStatus = null;
+    let current = 'self';
+    try { current = localStorage.getItem('pokyNode') || 'self'; } catch { /* private mode */ }
+
+    const nodeLabel = (id) => id === 'self' ? nodes.self.label : (nodes.peers.find((p) => p.id === id) || {}).label || id;
+    const pct = (used, total) => total ? Math.round((used / total) * 100) : null;
+
+    // Short health line for the device bar, from a full status object.
+    function summary(s) {
+      const mem = s.memory ? pct(s.memory.total - s.memory.available, s.memory.total) : null;
+      const disk = s.disk ? pct(s.disk.total - s.disk.free, s.disk.total) : null;
+      const list = s.pm2 || [];
+      const up = list.filter((p) => p.status === 'online').length;
+      const crashed = list.some((p) => p.status === 'errored');
+      const bat = s.battery;
+      const level = crashed ? 'bad'
+        : (mem >= LIMITS.memoryUsed.warn || disk >= LIMITS.diskUsed.warn
+          || (bat && bat.percentage <= LIMITS.batteryLow.warn && bat.status !== 'CHARGING')) ? 'warn' : 'on';
+      const parts = [`RAM ${mem ?? '–'}%`];
+      if (bat) parts.push(`סוללה ${bat.percentage}%`);
+      if (list.length) parts.push(`PM2 ${up}/${list.length}`);
+      return { level, text: parts.join(' · ') };
+    }
+
+    let scrolledTo = null; // keep the selected device in view on narrow screens, once per selection
+    function renderNodes() {
+      const bar = $('nodes');
+      if (!nodes.peers.length) { bar.hidden = true; return; }
+      bar.hidden = false;
+      const items = [{ id: 'self', label: nodes.self.label, ok: Boolean(selfStatus), status: selfStatus, error: 'אין חיבור' },
+        ...nodes.peers];
+      bar.innerHTML = items.map((n) => {
+        const sum = n.ok && n.status ? summary(n.status) : null;
+        return `<button class="node" type="button" data-node="${esc(n.id)}" aria-pressed="${n.id === current}">
+          <span class="name"><span class="dot ${sum ? (sum.level === 'on' ? 'on' : sum.level) : ''}"></span>${esc(n.label)}</span>
+          <span class="stats${sum ? '' : ' err'}">${sum ? esc(sum.text) : esc(n.error || 'לא זמין')}</span>
+        </button>`;
+      }).join('');
+      if (scrolledTo !== current) {
+        scrolledTo = current;
+        const sel = bar.querySelector('[aria-pressed="true"]');
+        if (sel) sel.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+
+    $('nodes').addEventListener('click', (event) => {
+      const b = event.target.closest('[data-node]');
+      if (!b || b.dataset.node === current) return;
+      current = b.dataset.node;
+      try { localStorage.setItem('pokyNode', current); } catch { /* ignore */ }
+      showCurrent();
+      window.scrollTo(0, 0);
+    });
+
+    // Fill the dashboard with the selected device.
+    function showCurrent() {
+      const peer = current === 'self' ? null : nodes.peers.find((p) => p.id === current);
+      if (current !== 'self' && !peer) current = 'self';
+      document.body.classList.toggle('remote', current !== 'self');
+      $('node-name').textContent = nodeLabel(current);
+      renderNodes();
+      const err = $('node-error');
+      const s = current === 'self' ? selfStatus : peer.ok ? peer.status : null;
+      if (current !== 'self' && !s) {
+        err.hidden = false;
+        $('node-error').firstElementChild.textContent = `${peer.label} לא זמין: ${peer.error}`;
+        document.querySelector('main').hidden = true;
+        return;
+      }
+      err.hidden = true;
+      document.querySelector('main').hidden = false;
+      linkHost = peer ? peer.host : location.hostname;
+      if (s) render(s);
+    }
+
     async function refresh() {
       try {
-        const res = await fetch('/api/status', { cache: 'no-store' });
+        const [res, nodesRes] = await Promise.all([
+          fetch('/api/status', { cache: 'no-store' }),
+          fetch('/api/nodes', { cache: 'no-store' }).catch(() => null),
+        ]);
         if (!res.ok) throw new Error(res.status);
-        render(await res.json());
+        selfStatus = await res.json();
+        if (nodesRes && nodesRes.ok) nodes = await nodesRes.json();
         lastOk = Date.now();
+        showCurrent();
       } catch (err) {
         console.error(err);
       }

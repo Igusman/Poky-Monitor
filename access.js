@@ -61,6 +61,7 @@ function device(ua = '') {
   else if (/Windows/.test(ua)) osName = 'Windows';
   else if (/Macintosh|Mac OS X/.test(ua)) osName = 'Mac';
   else if (/Linux/.test(ua)) osName = 'Linux';
+  else if (/poky-monitor-peer/.test(ua)) osName = 'דשבורד מרכזי';
   else if (/curl|wget|python|node/i.test(ua)) osName = 'סקריפט';
 
   let browser = '';
